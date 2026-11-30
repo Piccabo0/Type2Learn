@@ -46,6 +46,7 @@ let typingAudio = null;
 let pendingWordSpeech = false;
 let wordSession = null;
 let dailyTask = null;
+let showGroupSummaryOnHome = false;
 let previousWordMode = 'copy';
 
 function persist() {
@@ -129,6 +130,10 @@ function setPosition(index, focus = true) {
     state.positions[positionKey()] = next;
   }
   persist();
+  if (isWordGroupFinished()) {
+    returnHomeWithGroupSummary();
+    return;
+  }
   renderQuestion(focus);
   if (focus && page === 'words' && current) {
     const surface = $('typing-surface');
@@ -178,7 +183,7 @@ function markWordActivity() {
 
 function renderWordToolbar() {
   if (!wordSession || page !== 'words' || !current) return;
-  const index = position();
+  const index = Math.min(position(), itemCount() - 1);
   const wrong = wordSession.wrong.size;
   const mode = state.mode;
   const stageWrong = wordSession.wrongByMode[mode]?.size ?? 0;
@@ -265,12 +270,63 @@ function getDailyTask() {
 }
 
 function startNextWordGroup() {
-  if (!dailyTask || refreshExpiredTask() || nextPendingTaskIndex(dailyTask) < dailyTask.indices.length) return;
-  const next = buildWordGroup(dailyTask.date, true);
+  const task = state.dailyTasks[activeBook.id];
+  if (!task) return;
+  if (task.date !== dateKey(new Date())) {
+    enterWordPractice();
+    return;
+  }
+  if (nextPendingTaskIndex(task) < task.indices.length) return;
+  const next = buildWordGroup(task.date, true);
   if (!next.indices.length) return;
   state.dailyTasks[activeBook.id] = next;
   persist();
-  route();
+  enterWordPractice();
+}
+
+function resumeWordGroup() {
+  const task = state.dailyTasks[activeBook.id];
+  if (!task) return;
+  if (task.date === dateKey(new Date())) {
+    task.cursor = nextPendingTaskIndex(task);
+    persist();
+  }
+  enterWordPractice();
+}
+
+function enterWordPractice() {
+  $('word-group-summary').close();
+  location.hash = 'words';
+}
+
+function isWordGroupFinished() {
+  return Boolean(dailyTask && dailyTask.cursor >= dailyTask.indices.length);
+}
+
+function returnHomeWithGroupSummary() {
+  clearTimeout(nextTimer);
+  stopAudio();
+  showGroupSummaryOnHome = true;
+  location.replace('#home');
+}
+
+function showWordGroupSummary() {
+  if (page !== 'home' || !showGroupSummaryOnHome || document.querySelector('dialog[open]')) return;
+  showGroupSummaryOnHome = false;
+  const task = state.dailyTasks[activeBook.id];
+  if (!task || task.cursor < task.indices.length) return;
+  const dialog = $('word-group-summary');
+  const pending = nextPendingTaskIndex(task) < task.indices.length;
+  const nextCount = pending ? 0 : buildWordGroup(task.date, true).indices.length;
+  $('word-group-title').textContent = pending ? '已到本组末尾'
+    : task.indices.length ? '本组练习已完成'
+    : nextCount ? '今日目标已达成' : '当前进度后没有待练的新词';
+  $('word-group-description').textContent = pending ? '还可以继续练习本组未完成的单词。'
+    : nextCount ? '下一组还有 ' + nextCount + ' 个新词。'
+    : '当前进度后没有新的单词，可以返回学习首页。';
+  $('next-study-group').hidden = !nextCount;
+  $('continue-word-group').hidden = !pending;
+  dialog.showModal();
 }
 
 function refreshExpiredTask() {
@@ -420,6 +476,14 @@ function route() {
   const task = hash === 'words' ? getDailyTask() : null;
   if (task !== dailyTask) wordSession = null;
   dailyTask = task;
+  if (isWordGroupFinished()) {
+    returnHomeWithGroupSummary();
+    return;
+  }
+  if (page !== 'home') {
+    showGroupSummaryOnHome = false;
+    if ($('word-group-summary').open) $('word-group-summary').close();
+  }
   if (page !== 'words') wordSession = null;
   else if (!wordSession) {
     const now = performance.now();
@@ -445,6 +509,7 @@ function route() {
     renderDashboard();
   }
   renderQuestion(window.matchMedia('(any-pointer: fine)').matches);
+  showWordGroupSummary();
 }
 
 function renderQuestion(focus) {
@@ -474,18 +539,6 @@ function renderQuestion(focus) {
   $('question').hidden = !item;
   for (const id of ['stats', 'hint']) $(id).hidden = !item || page === 'words';
   if (!item) {
-    const pending = dailyTask ? nextPendingTaskIndex(dailyTask) < dailyTask.indices.length : false;
-    const nextCount = dailyTask && !pending ? buildWordGroup(dailyTask.date, true).indices.length : 0;
-    $('empty-title').textContent = !dailyTask ? '已练习到末尾'
-      : pending ? '已到本组末尾' : dailyTask.indices.length ? '本组练习已完成'
-      : nextCount ? '今日目标已达成' : '当前进度后没有待练的新词';
-    $('empty-description').textContent = !dailyTask ? '可以重新从第一题开始。'
-      : pending ? '还可以继续练习本组未完成的单词。'
-      : nextCount ? '下一组还有 ' + nextCount + ' 个新词。'
-      : '当前进度后没有新的单词，可以返回学习首页。';
-    $('restart').hidden = Boolean(dailyTask) && !pending;
-    $('restart').textContent = dailyTask ? '继续本组' : '重新练习';
-    $('next-study-group').hidden = !nextCount;
     $('empty').hidden = false;
     return;
   }
@@ -512,7 +565,7 @@ function renderQuestion(focus) {
     renderWordNotes(item);
     renderWordStatus();
   }
-  $('previous').disabled = index === 0;
+  $('previous').disabled = position() === 0;
   if (!article && state.mode === 'copy' && state.settings.repetitions > 1) renderRepetitionCount();
   renderLetters();
   renderStats();
@@ -724,7 +777,7 @@ function countInput(answer, typed, range) {
 }
 
 function consumeInput(event) {
-  if (!current || solved || event.isComposing) return;
+  if (!current || typing.readOnly || event.isComposing) return;
   markWordActivity();
   const nextInput = normalizeTyping(typing.value);
   if (nextInput === input && !capturedEdit) return;
@@ -765,7 +818,12 @@ function consumeInput(event) {
 }
 
 function submit(advance = false) {
-  if (refreshExpiredTask() || !current) return;
+  if (refreshExpiredTask()) return;
+  if (isWordGroupFinished()) {
+    returnHomeWithGroupSummary();
+    return;
+  }
+  if (!current) return;
   markWordActivity();
   if (solved) {
     setPosition(position() + 1);
@@ -1041,7 +1099,7 @@ function handleUnfocusedTyping(event) {
     if (!event.repeat) submit(event.key === ' ');
     return;
   }
-  if (solved) return;
+  if (typing.readOnly) return;
   const backspace = page === 'words' && event.key === 'Backspace';
   if (!backspace && characters(event.key).length !== 1) return;
 
@@ -1070,6 +1128,7 @@ function bindEvents() {
     pickingPlanStart = false;
     restoreWordTypingFocus();
     retryWordSpeech();
+    showWordGroupSummary();
   });
   $('book-picker').addEventListener('cancel', event => {
     if (selectingBook) event.preventDefault();
@@ -1077,7 +1136,8 @@ function bindEvents() {
   $('book-picker').addEventListener('close', () => {
     if (returnToLibrary) {
       returnToLibrary = false;
-      openLibrary();
+      if (showGroupSummaryOnHome) showWordGroupSummary();
+      else openLibrary();
     } else {
       restoreWordTypingFocus();
       retryWordSpeech();
@@ -1131,8 +1191,10 @@ function bindEvents() {
   });
   $('previous').addEventListener('click', () => setPosition(position() - 1));
   $('next').addEventListener('click', () => setPosition(position() + 1));
-  $('restart').addEventListener('click', () => setPosition(dailyTask ? nextPendingTaskIndex(dailyTask) : 0));
+  $('restart').addEventListener('click', () => setPosition(0));
   $('next-study-group').addEventListener('click', startNextWordGroup);
+  $('continue-word-group').addEventListener('click', resumeWordGroup);
+  $('word-group-home').addEventListener('click', () => $('word-group-summary').close());
   $('pick').addEventListener('click', () => openLibrary());
   $('search').addEventListener('input', searchWords);
   $('jump').addEventListener('submit', event => {

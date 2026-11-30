@@ -1,4 +1,4 @@
-# TypeWords 本地版
+# Type2Learn
 
 基于 [TypeWords](https://github.com/zyronon/TypeWords) 改写的英语打字练习。界面和逻辑使用原生 HTML、CSS 和 JavaScript，Python 只负责提供静态文件。
 

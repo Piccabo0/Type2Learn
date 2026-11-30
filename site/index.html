@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>TypeWords · 英语打字练习</title>
-  <link rel="icon" href="favicon.ico">
+  <title>Type2Learn</title>
+  <link rel="icon" type="image/svg+xml" href="type2learn.svg">
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="app.js"></script>
 </head>
 <body>
   <aside class="sidebar">
-    <a class="brand" href="#home"><span class="brand-icon">T<span>.</span></span><span>TypeWords<small>英语打字练习</small></span></a>
+    <a class="brand" href="#home"><img class="brand-icon" src="type2learn.svg" width="42" height="42" alt=""><span>Type2Learn<small>英语打字练习</small></span></a>
     <nav aria-label="练习导航">
       <a href="#home" data-page="home"><span aria-hidden="true">⌂</span>学习首页</a>
       <a href="#words" data-page="words"><span aria-hidden="true">Aa</span>单词练习</a>
@@ -138,8 +138,7 @@
       </footer>
     </section>
     <section id="empty" class="panel" hidden>
-      <h2 id="empty-title">已练习到末尾</h2><p id="empty-description"></p>
-      <button id="next-study-group" class="button primary" type="button" hidden>继续下一组</button>
+      <h2>已练习到末尾</h2><p>可以重新从第一题开始。</p>
       <button id="restart" class="button primary" type="button">重新练习</button>
       <a href="#home" class="button secondary">返回学习首页</a>
     </section>
@@ -156,6 +155,15 @@
       <p id="settings-feedback" role="status"></p>
     </section>
   </main>
+  <dialog id="word-group-summary" aria-labelledby="word-group-title" aria-describedby="word-group-description">
+    <h2 id="word-group-title"></h2>
+    <p id="word-group-description"></p>
+    <div class="action-group">
+      <button id="next-study-group" class="button primary" type="button" hidden>继续下一组</button>
+      <button id="continue-word-group" class="button primary" type="button" hidden>继续本组</button>
+      <a id="word-group-home" href="#home" class="button secondary">返回学习首页</a>
+    </div>
+  </dialog>
   <dialog id="study-plan" aria-labelledby="study-plan-title">
     <form id="study-plan-form">
       <div class="dialog-header">

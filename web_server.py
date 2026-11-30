@@ -1,4 +1,4 @@
-"""Serve the TypeWords frontend with Python's standard library."""
+"""Serve the Type2Learn frontend with Python's standard library."""
 
 import argparse
 from functools import partial
@@ -18,7 +18,7 @@ def main():
         parser.exit(1, f'启动失败：{error}。可用 --port 8001 换一个端口。\n')
 
     with server:
-        print(f'TypeWords: http://127.0.0.1:{server.server_port}/', flush=True)
+        print(f'Type2Learn: http://127.0.0.1:{server.server_port}/', flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
