@@ -9,18 +9,35 @@
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="app.js"></script>
 </head>
-<body>
-  <aside class="sidebar">
-    <a class="brand" href="#home"><img class="brand-icon" src="type2learn.svg" width="42" height="42" alt=""><span>Type2Learn<small>英语打字练习</small></span></a>
+<body data-auth="locked">
+  <section id="auth-screen" class="auth-screen" aria-labelledby="auth-title">
+    <div class="auth-card">
+      <img src="type2learn.svg" width="64" height="64" alt="" class="auth-logo">
+      <h1 id="auth-title">Type2Learn</h1>
+      <p>使用邮箱和密码登录，继续你的学习进度。</p>
+      <form id="cloud-login" class="auth-form">
+        <label for="cloud-email">邮箱地址</label>
+        <input id="cloud-email" type="email" autocomplete="email" placeholder="name@example.com" required>
+        <label for="cloud-password">密码</label>
+        <input id="cloud-password" type="password" autocomplete="current-password" minlength="8" placeholder="至少 8 位" required>
+        <button id="auth-submit" class="button primary" type="submit" disabled>登录</button>
+      </form>
+      <div id="auth-options" class="auth-options" hidden><button id="auth-register" type="button">注册账号</button><button id="auth-forgot" type="button">忘记密码</button><button id="auth-magic-link" type="button">使用邮箱链接</button></div>
+      <form id="auth-recovery" class="auth-form" hidden><label for="recovery-password">设置新密码</label><input id="recovery-password" type="password" autocomplete="new-password" minlength="8" placeholder="至少 8 位" required><button class="button primary" type="submit">保存新密码</button></form>
+      <button id="auth-retry" class="button secondary" type="button" hidden>重新连接</button>
+      <p id="auth-status" role="status">正在检查登录状态…</p>
+    </div>
+  </section>
+  <aside class="sidebar" hidden>
+    <a class="brand" href="#words"><img class="brand-icon" src="type2learn.svg" width="42" height="42" alt=""><span>Type2Learn<small>英语打字练习</small></span></a>
     <nav aria-label="练习导航">
-      <a href="#home" data-page="home"><span aria-hidden="true">⌂</span>学习首页</a>
       <a href="#words" data-page="words"><span aria-hidden="true">Aa</span>单词练习</a>
       <a href="#articles" data-page="articles"><span aria-hidden="true">▤</span>文章练习</a>
       <a href="#settings" data-page="settings"><span aria-hidden="true">⚙</span>设置</a>
     </nav>
     <div class="sidebar-footer"><span class="status-dot"></span> 进度保存在此浏览器</div>
   </aside>
-  <main>
+  <main id="app-main" hidden>
     <header id="page-header" class="page-header" hidden>
       <div><p id="category" class="eyebrow"></p><h1 id="title"></h1><p id="description"></p></div>
     </header>
@@ -43,18 +60,18 @@
           <p id="home-plan-summary" class="dashboard-caption"></p>
           <p id="goal-feedback" class="dashboard-caption" role="status"></p>
           <div class="dashboard-practice-actions">
-            <a href="#words" id="start-learning" class="button primary">开始学习 →</a>
+            <a href="#words-study" id="start-learning" class="button primary">开始学习 →</a>
             <a href="#words-free" class="button secondary">自由练习</a>
           </div>
         </section>
       </div>
       <section class="panel dashboard-history">
         <div><h2>学习统计</h2><div class="dashboard-metrics totals">
-          <div><strong id="home-answers"></strong><span>累计完成题数</span></div>
-          <div><strong id="home-days"></strong><span>有记录的学习天数</span></div>
-          <div><strong id="home-accuracy"></strong><span>按键准确率</span></div>
+          <div><strong id="home-today-time"></strong><span>今日学习时长</span></div>
+          <div><strong id="home-days"></strong><span>总学习天数</span></div>
+          <div><strong id="home-total-time"></strong><span>总学习时长</span></div>
         </div></div>
-        <div><h2>本周学习记录</h2><ol id="home-week" class="study-week" aria-label="本周每天完成的题数"></ol></div>
+        <div class="study-records"><div class="dashboard-heading"><h2>学习记录</h2><div class="period-switch" role="group" aria-label="学习记录时间范围"><button class="period-button" type="button" data-period="week" aria-pressed="true">周</button><button class="period-button" type="button" data-period="month" aria-pressed="false">月</button></div></div><div id="home-records" class="study-chart" role="img" aria-label="本周每日学习单词数"></div></div>
       </section>
     </section>
     <section id="practice" aria-label="打字练习" hidden>
@@ -94,7 +111,7 @@
         </div>
         <div class="card-actions">
           <div class="action-group answer-actions"><button id="speak" class="button secondary" type="button">▷ 播放发音</button><button id="reveal" class="button secondary" type="button">显示答案</button></div>
-          <div class="action-group question-navigation"><button id="previous" class="button secondary" type="button">← 上一题</button><button id="next" class="button primary" type="button">下一题 →</button></div>
+          <div class="action-group question-navigation"><span class="question-navigation-start"><a id="word-home" class="button secondary" href="#words" hidden>返回主页</a><button id="previous" class="button secondary" type="button">← 上一题</button></span><button id="next" class="button primary" type="button">下一题 →</button></div>
         </div>
       </div>
       <div id="stats" class="stats" aria-label="练习统计">
@@ -140,9 +157,15 @@
     <section id="empty" class="panel" hidden>
       <h2>已练习到末尾</h2><p>可以重新从第一题开始。</p>
       <button id="restart" class="button primary" type="button">重新练习</button>
-      <a href="#home" class="button secondary">返回学习首页</a>
+      <a href="#words" class="button secondary">返回单词练习</a>
     </section>
     <section id="settings" class="panel settings" hidden>
+      <h2>账号与同步</h2>
+      <p>学习进度会保存在本机，并同步到你的账号。</p>
+      <div id="cloud-account" class="action-group" hidden><span id="cloud-user"></span><button id="cloud-sync" class="button secondary" type="button">立即同步</button><button id="cloud-logout" class="button secondary" type="button">退出登录</button></div>
+      <p id="cloud-status" role="status">正在连接同步服务…</p>
+      <p id="cloud-last-sync">最后同步：尚未同步</p>
+      <form id="change-password" class="auth-form"><label for="new-password">设置或修改登录密码</label><input id="new-password" type="password" autocomplete="new-password" minlength="8" placeholder="至少 8 位" required><button class="button secondary" type="submit">保存密码</button></form>
       <h2>练习偏好</h2>
       <label><span>忽略大小写</span><input id="ignore-case" type="checkbox"></label>
       <label><span>开启答题音效</span><input id="sounds" type="checkbox"></label>
@@ -161,7 +184,7 @@
     <div class="action-group">
       <button id="next-study-group" class="button primary" type="button" hidden>继续下一组</button>
       <button id="continue-word-group" class="button primary" type="button" hidden>继续本组</button>
-      <a id="word-group-home" href="#home" class="button secondary">返回学习首页</a>
+      <a id="word-group-home" href="#words" class="button secondary">返回单词练习</a>
     </div>
   </dialog>
   <dialog id="study-plan" aria-labelledby="study-plan-title">

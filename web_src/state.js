@@ -46,6 +46,10 @@ export function normalizeState(value = {}) {
     if (Array.isArray(day.words) && !Object.hasOwn(books, 'cet4')) books.cet4 = wordList(day.words);
     history[date] = { completed: day.completed, books };
   }
+  const studyTime = Object.create(null);
+  for (const [date, duration] of Object.entries(value?.studyTime ?? {})) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date) && count(duration)) studyTime[date] = duration;
+  }
   return {
     version: 1,
     mode: modes.includes(value?.mode) ? value.mode : 'copy',
@@ -59,6 +63,7 @@ export function normalizeState(value = {}) {
     favorites: wordList(value?.favorites),
     stats: { keys, right: Math.min(keys, count(stats.right)), completed: count(stats.completed) },
     history,
+    studyTime,
     settings: {
       ignoreCase: settings.ignoreCase !== false,
       sounds: settings.sounds !== false,

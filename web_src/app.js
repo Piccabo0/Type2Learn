@@ -1,7 +1,9 @@
 import { insertionBetween, loadState, modes, normalizeState, normalizeTyping, sameCharacter, saveState } from './state.js';
 import { buildDailyTask, studyHistory } from './study-task.js';
+import { initCloud, queueCloudSync } from './cloud.js';
 
 const $ = id => document.getElementById(id);
+const dataRoot = new URL('../data/', import.meta.url).pathname;
 const typing = $('typing');
 const feedback = $('feedback');
 const modeButtons = [...document.querySelectorAll('[data-mode]')];
@@ -10,7 +12,7 @@ const pages = {
   home: null,
   words: null,
   articles: ['READING', '文章练习', '新概念英语第一册 · 按段输入课文'],
-  settings: ['PREFERENCES', '设置', '管理练习偏好和本地数据'],
+  settings: null,
 };
 const settingsControls = {
   'ignore-case': 'ignoreCase', sounds: 'sounds', 'auto-next': 'autoNext', repetitions: 'repetitions',
@@ -48,12 +50,73 @@ let wordSession = null;
 let dailyTask = null;
 let showGroupSummaryOnHome = false;
 let previousWordMode = 'copy';
+let recordPeriod = 'week';
+
+function setAccess(allowed) {
+  document.body.dataset.auth = allowed ? 'ready' : 'locked';
+  $('auth-screen').hidden = allowed;
+  document.querySelector('.sidebar').hidden = !allowed;
+  $('app-main').hidden = !allowed;
+  if (allowed) route();
+  else {
+    clearTimeout(nextTimer);
+    stopAudio();
+  }
+}
+let studyTick = performance.now();
+let studyActivity = studyTick;
+let studyVisible = !document.hidden;
+let studyLastSave = studyTick;
+
+function formatStudyTime(milliseconds) {
+  const minutes = Math.floor(milliseconds / 60_000);
+  const hours = Math.floor(minutes / 60);
+  return hours ? hours + '小时' + (minutes % 60 ? minutes % 60 + '分钟' : '') : minutes + '分钟';
+}
+
+function updateStudyTime() {
+  const now = performance.now();
+  let changed = false;
+  const practicing = document.body.dataset.auth === 'ready' && (page === 'words' || page === 'articles') && current;
+  if (practicing && studyVisible && !wordSession?.paused) {
+    const elapsed = Math.max(0, Math.min(now, studyActivity + wordIdleTime) - studyTick);
+    if (elapsed) {
+      const day = dateKey(new Date());
+      state.studyTime[day] = (state.studyTime[day] ?? 0) + Math.round(elapsed);
+      changed = true;
+      if (now - studyLastSave >= 10_000) {
+        persist();
+        studyLastSave = now;
+      }
+    }
+  }
+  studyTick = now;
+  studyVisible = !document.hidden;
+  return changed;
+}
+
+function markStudyActivity() {
+  updateStudyTime();
+  studyActivity = studyTick;
+}
 
 function persist() {
   if (!saveState(state)) {
     $('error').textContent = '浏览器无法保存数据。本次练习仍可进行，可在设置中导出备份。';
     $('error').hidden = false;
+  } else {
+    queueCloudSync();
   }
+}
+
+async function applyCloudState(value) {
+  const restored = normalizeState(value);
+  const loadedBook = await loadWordBook(restored.book);
+  state = restored;
+  activateWordBook(loadedBook);
+  saveState(state);
+  renderSettings();
+  route();
 }
 
 async function getJSON(path) {
@@ -65,7 +128,7 @@ async function getJSON(path) {
 async function loadWordBook(id) {
   const book = wordBooks.find(entry => entry.id === id) ?? wordBooks[0];
   if (book === activeBook) return { book, entries: words };
-  const entries = (await getJSON(book.path)).filter(entry => typeof entry.word === 'string' && entry.word.trim());
+  const entries = (await getJSON(dataRoot + book.path.replace(/^\/?data\//, ''))).filter(entry => typeof entry.word === 'string' && entry.word.trim());
   if (entries.length !== book.length) throw new Error('Unexpected word count: ' + book.id);
   return { book, entries };
 }
@@ -296,7 +359,7 @@ function resumeWordGroup() {
 
 function enterWordPractice() {
   $('word-group-summary').close();
-  location.hash = 'words';
+  location.hash = 'words-study';
 }
 
 function isWordGroupFinished() {
@@ -307,7 +370,7 @@ function returnHomeWithGroupSummary() {
   clearTimeout(nextTimer);
   stopAudio();
   showGroupSummaryOnHome = true;
-  location.replace('#home');
+  location.replace('#words');
 }
 
 function showWordGroupSummary() {
@@ -357,7 +420,6 @@ function renderDashboard() {
   const todayNewWords = todayWords.filter(word => !earlierWords.has(word)).length;
   const goal = dailyGoal();
   const left = words.length - wordOffset();
-  const { completed, right, keys } = state.stats;
   $('home-book-name').textContent = activeBook.name;
   $('home-book-description').textContent = activeBook.description;
   $('home-progress').max = words.length;
@@ -367,36 +429,79 @@ function renderDashboard() {
   $('home-plan-summary').textContent = '每日 ' + goal + ' 个新词 · 计划复习上限 ' + (goal * reviewRatio()) + ' 个词';
   $('home-today').textContent = todayWords.length;
   $('home-remaining').textContent = Math.max(0, goal - todayNewWords);
-  $('home-answers').textContent = completed;
-  $('home-days').textContent = Object.keys(state.history).length;
-  $('home-accuracy').textContent = keys ? Math.round(right / keys * 100) + '%' : '—';
+  $('home-today-time').textContent = formatStudyTime(state.studyTime[todayKey] ?? 0);
+  $('home-days').textContent = new Set([...Object.keys(state.history), ...Object.keys(state.studyTime)]).size;
+  $('home-total-time').textContent = formatStudyTime(Object.values(state.studyTime).reduce((sum, duration) => sum + duration, 0));
   const task = state.dailyTasks[activeBook.id];
   $('start-learning').textContent = task?.date === todayKey && task.cursor > 0
     ? (task.cursor >= task.indices.length ? '继续学习 →' : '继续本组 →')
     : '开始学习 →';
 
-  const monday = new Date(now);
-  monday.setDate(now.getDate() - (now.getDay() + 6) % 7);
-  const week = document.createDocumentFragment();
-  for (const [offset, weekday] of Array.from('一二三四五六日').entries()) {
-    const date = new Date(monday);
-    date.setDate(monday.getDate() + offset);
+  renderStudyRecords(now);
+}
+
+function renderStudyRecords(now = new Date()) {
+  const first = new Date(now.getFullYear(), now.getMonth(), 1);
+  if (recordPeriod === 'week') first.setDate(now.getDate() - (now.getDay() + 6) % 7);
+  const length = recordPeriod === 'week' ? 7 : new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const days = Array.from({ length }, (_, offset) => {
+    const date = new Date(first);
+    date.setDate(first.getDate() + offset);
     const key = dateKey(date);
-    const day = document.createElement('li');
-    const label = document.createElement('span');
-    const number = document.createElement('strong');
-    const answers = state.history[key]?.completed ?? 0;
-    if (key === todayKey) day.setAttribute('aria-current', 'date');
-    day.classList.toggle('studied', answers > 0);
-    label.textContent = weekday;
-    number.textContent = date.getDate();
-    const count = document.createElement('small');
-    count.textContent = answers ? answers + ' 题' : '—';
-    day.setAttribute('aria-label', key + '，完成 ' + answers + ' 题');
-    day.append(label, number, count);
-    week.append(day);
+    const books = Object.values(state.history[key]?.books ?? {});
+    return { date, key, words: new Set(books.flat()).size };
+  });
+  const max = Math.max(1, ...days.map(day => day.words));
+  const chart = $('home-records');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 620 135');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const y of [25, 72, 120]) {
+    const grid = document.createElementNS(svg.namespaceURI, 'line');
+    grid.setAttribute('x1', '10');
+    grid.setAttribute('x2', '610');
+    grid.setAttribute('y1', y);
+    grid.setAttribute('y2', y);
+    grid.setAttribute('class', 'study-chart-grid');
+    svg.append(grid);
   }
-  $('home-week').replaceChildren(week);
+  const points = days.map(({ words }, index) => ({
+    x: 10 + index * 600 / (length - 1),
+    y: 120 - words / max * 95,
+  }));
+  const line = document.createElementNS(svg.namespaceURI, 'polyline');
+  line.setAttribute('points', points.map(({ x, y }) => x + ',' + y).join(' '));
+  line.setAttribute('class', 'study-chart-line');
+  svg.append(line);
+  days.forEach(({ key, words }, index) => {
+    const point = document.createElementNS(svg.namespaceURI, 'circle');
+    const title = document.createElementNS(svg.namespaceURI, 'title');
+    point.setAttribute('cx', points[index].x);
+    point.setAttribute('cy', points[index].y);
+    point.setAttribute('r', recordPeriod === 'week' ? '4' : '3');
+    point.setAttribute('class', 'study-chart-point' + (key === dateKey(now) ? ' is-today' : ''));
+    title.textContent = key + '，学习 ' + words + ' 词';
+    point.append(title);
+    svg.append(point);
+  });
+  const labels = document.createElement('div');
+  labels.className = 'study-chart-dates';
+  labels.style.setProperty('--days', String(length));
+  labels.replaceChildren(...days.map(({ date, key, words }) => {
+    const label = document.createElement('span');
+    const dayNumber = date.getDate();
+    label.textContent = recordPeriod === 'week' ? '日一二三四五六'[date.getDay()]
+      : dayNumber === 1 || dayNumber === length || (dayNumber % 5 === 0 && length - dayNumber >= 3) ? dayNumber : '';
+    label.title = key + '，学习 ' + words + ' 词';
+    if (key === dateKey(now)) label.className = 'is-today';
+    return label;
+  }));
+  chart.setAttribute('aria-label', (recordPeriod === 'week' ? '本周' : '本月') + '每日学习单词数：' + days.map(({ date, words }) => date.getDate() + '日 ' + words + '词').join('，'));
+  chart.replaceChildren(svg, labels);
+  for (const button of document.querySelectorAll('[data-period]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.period === recordPeriod));
+  }
 }
 
 function studyPlanDraft() {
@@ -471,9 +576,16 @@ function bindStudyPlan() {
 }
 
 function route() {
+  if (updateStudyTime()) persist();
   const hash = location.hash.slice(1);
-  page = hash === 'words-free' ? 'words' : Object.hasOwn(pages, hash) ? hash : 'home';
-  const task = hash === 'words' ? getDailyTask() : null;
+  if (hash === 'account') {
+    location.replace('#settings');
+    return;
+  }
+  page = hash === 'words-free' || hash === 'words-study' ? 'words'
+    : hash === 'words' || hash === 'home' ? 'home'
+    : Object.hasOwn(pages, hash) ? hash : 'home';
+  const task = hash === 'words-study' ? getDailyTask() : null;
   if (task !== dailyTask) wordSession = null;
   dailyTask = task;
   if (isWordGroupFinished()) {
@@ -499,7 +611,7 @@ function route() {
   $('title').textContent = title;
   $('description').textContent = description;
   for (const link of pageLinks) {
-    if (link.dataset.page === page) link.setAttribute('aria-current', 'page');
+    if (link.dataset.page === (page === 'home' ? 'words' : page)) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
   $('settings').hidden = page !== 'settings';
@@ -509,6 +621,7 @@ function route() {
     renderDashboard();
   }
   renderQuestion(window.matchMedia('(any-pointer: fine)').matches);
+  studyTick = studyActivity = performance.now();
   showWordGroupSummary();
 }
 
@@ -534,6 +647,7 @@ function renderQuestion(focus) {
   const item = article ? selectedArticle().paragraphs[index] : words[dailyTask ? dailyTask.indices[index] : index];
   $('practice').hidden = false;
   $('word-toolbar').hidden = page !== 'words' || !item;
+  $('word-home').hidden = page !== 'words';
   $('article-choice').hidden = !article;
   if (article) $('article').value = selectedArticle().id;
   $('question').hidden = !item;
@@ -705,14 +819,14 @@ function renderLetters() {
 
 function playEffect(name) {
   if (!state.settings.sounds || !state.settings.volume) return;
-  const effect = new Audio('sound/' + name + '.wav');
+  const effect = new Audio(dataRoot + 'sound/' + name + '.wav');
   effect.volume = state.settings.volume / 100;
   effect.play().catch(() => {});
 }
 
 function playTypingSound(preview = false) {
   if ((!preview && !state.settings.typingSound) || !state.settings.volume) return;
-  typingAudio ??= new Audio('sound/key-tap.wav');
+  typingAudio ??= new Audio(dataRoot + 'sound/key-tap.wav');
   typingAudio.volume = state.settings.volume / 100;
   typingAudio.currentTime = 0;
   typingAudio.play().catch(() => {});
@@ -864,7 +978,7 @@ function speak(text = current?.text, automatic = false) {
   const article = page === 'articles' ? selectedArticle() : null;
   if (article?.audioSrc && current.audioTime) {
     const [start, end] = current.audioTime;
-    audio = new Audio(article.audioSrc.slice(1));
+    audio = new Audio(dataRoot + article.audioSrc.replace(/^\/?data\//, ''));
     audio.volume = state.settings.volume / 100;
     audio.currentTime = start;
     audioEndHandler = () => { if (audio.currentTime >= end) audio.pause(); };
@@ -1117,6 +1231,17 @@ function handleUnfocusedTyping(event) {
 
 function bindEvents() {
   window.addEventListener('hashchange', route);
+  for (const button of document.querySelectorAll('[data-period]')) {
+    button.addEventListener('click', () => {
+      recordPeriod = button.dataset.period;
+      renderStudyRecords();
+    });
+  }
+  window.setInterval(updateStudyTime, 1000);
+  window.addEventListener('pagehide', () => { updateStudyTime(); persist(); });
+  document.addEventListener('visibilitychange', () => { updateStudyTime(); persist(); });
+  document.addEventListener('keydown', markStudyActivity);
+  document.addEventListener('pointerdown', markStudyActivity);
   bindWordToolbar();
   bindStudyPlan();
   document.addEventListener('click', event => {
@@ -1243,8 +1368,8 @@ async function start() {
   renderSettings();
   try {
     const [catalog, book] = await Promise.all([
-      getJSON('dicts/word-books.json'),
-      getJSON('dicts/en/article/NCE_1.json'),
+      getJSON(dataRoot + 'dicts/word-books.json'),
+      getJSON(dataRoot + 'dicts/en/article/NCE_1.json'),
     ]);
     wordBooks = catalog;
     buildBookCards();
@@ -1253,9 +1378,23 @@ async function start() {
     for (const article of articles) $('article').add(new Option(article.title, article.id));
     bindEvents();
     route();
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register(new URL('./service-worker.js', import.meta.url))
+        .then(() => caches.open('type2learn-static-v2'))
+        .then(cache => cache.add(dataRoot + activeBook.path.replace(/^\/?data\//, '')))
+        .catch(() => {});
+    }
+    initCloud({
+      getState: () => state,
+      applyState: applyCloudState,
+      hasProgress: value => JSON.stringify(value) !== JSON.stringify(normalizeState()),
+      onAccess: () => setAccess(true),
+      onSignedOut: () => setAccess(false),
+    });
   } catch {
-    $('error').textContent = '无法加载练习数据。请启动 web_server.py 后通过本地网址打开页面。';
+    $('error').textContent = '无法加载练习数据。请从项目根目录用 Live Server 预览 web_src/index.html，或运行 web_server.py。';
     $('error').hidden = false;
+    $('auth-status').textContent = '无法加载练习数据。请从项目根目录启动本地服务器后刷新。';
   }
 }
 
