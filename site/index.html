@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>TypeWords · 英语打字练习</title>
+  <link rel="icon" href="favicon.ico">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#home"><span class="brand-icon">T<span>.</span></span><span>TypeWords<small>英语打字练习</small></span></a>
+    <nav aria-label="练习导航">
+      <a href="#home" data-page="home"><span aria-hidden="true">⌂</span>学习首页</a>
+      <a href="#words" data-page="words"><span aria-hidden="true">Aa</span>单词练习</a>
+      <a href="#articles" data-page="articles"><span aria-hidden="true">▤</span>文章练习</a>
+      <a href="#settings" data-page="settings"><span aria-hidden="true">⚙</span>设置</a>
+    </nav>
+    <div class="sidebar-footer"><span class="status-dot"></span> 进度保存在此浏览器</div>
+  </aside>
+  <main>
+    <header id="page-header" class="page-header" hidden>
+      <div><p id="category" class="eyebrow"></p><h1 id="title"></h1><p id="description"></p></div>
+    </header>
+    <div id="error" class="notice" role="alert" hidden></div>
+    <section id="dashboard" aria-label="学习概况" hidden>
+      <div class="dashboard-top">
+        <section class="panel dashboard-card">
+          <div class="dashboard-heading"><div><p class="eyebrow">当前词库</p><h2 id="home-book-name">CET-4</h2></div><button id="home-library" class="button secondary" type="button">选择词书</button></div>
+          <p id="home-book-description">大学英语四级词库</p>
+          <div class="progress-row"><span>词库进度</span><strong id="home-progress-text"></strong></div>
+          <progress id="home-progress" aria-label="词库进度"></progress>
+          <p id="home-estimate" class="dashboard-caption"></p>
+        </section>
+        <section class="panel dashboard-card">
+          <div class="dashboard-heading"><h2>今日任务</h2><button id="study-plan-open" class="button secondary" type="button" aria-haspopup="dialog">学习设置</button></div>
+          <div class="dashboard-metrics">
+            <div><strong id="home-today"></strong><span>今日练过的词</span></div>
+            <div><strong id="home-remaining"></strong><span>目标还差的新词</span></div>
+          </div>
+          <p id="home-plan-summary" class="dashboard-caption"></p>
+          <p id="goal-feedback" class="dashboard-caption" role="status"></p>
+          <div class="dashboard-practice-actions">
+            <a href="#words" id="start-learning" class="button primary">开始学习 →</a>
+            <a href="#words-free" class="button secondary">自由练习</a>
+          </div>
+        </section>
+      </div>
+      <section class="panel dashboard-history">
+        <div><h2>学习统计</h2><div class="dashboard-metrics totals">
+          <div><strong id="home-answers"></strong><span>累计完成题数</span></div>
+          <div><strong id="home-days"></strong><span>有记录的学习天数</span></div>
+          <div><strong id="home-accuracy"></strong><span>按键准确率</span></div>
+        </div></div>
+        <div><h2>本周学习记录</h2><ol id="home-week" class="study-week" aria-label="本周每天完成的题数"></ol></div>
+      </section>
+    </section>
+    <section id="practice" aria-label="打字练习" hidden>
+      <div class="toolbar">
+        <label id="article-choice" hidden>课文 <select id="article"></select></label>
+      </div>
+      <div id="question" class="practice-card">
+        <div class="progress-row"><span id="source"></span><strong id="position"></strong></div>
+        <progress id="progress" aria-label="练习进度"></progress>
+        <div class="exercise">
+          <p id="prompt"></p>
+          <div id="word-pronunciation" hidden>
+            <button id="word-audio" type="button" aria-label="播放单词读音" title="播放单词读音">读音</button>
+          </div>
+          <div id="typing-surface">
+            <div id="letters" aria-hidden="true"></div>
+            <input id="typing" type="text" inputmode="text" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="off" enterkeyhint="done" aria-label="打字练习" aria-describedby="prompt accessible-answer detail feedback">
+          </div>
+          <div id="word-status-actions" role="group" aria-label="单词状态" hidden>
+            <button id="word-mastered" class="word-tool" type="button" aria-label="已掌握" aria-pressed="false" title="标记为已掌握">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9.5"/><path d="m8.5 12 2.3 2.3 4.7-4.7"/></svg>
+            </button>
+            <button id="word-favorite" class="word-tool" type="button" aria-label="收藏" aria-pressed="false" title="收藏单词">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 2.5 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5-5.8-3.1-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z"/></svg>
+            </button>
+            <button id="word-skip" class="word-tool" type="button" aria-label="跳过单词" title="跳过单词">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m3 15.5 7.2-7 9.8 8.3m-7.5 0H20V9.3"/></svg>
+            </button>
+          </div>
+          <p id="detail"></p>
+          <span id="accessible-answer" class="sr-only"></span>
+          <p id="feedback" role="status"></p>
+        </div>
+        <div id="word-notes" class="word-notes" aria-label="单词资料" hidden>
+          <dl id="word-definitions" class="word-definitions"></dl>
+          <div id="word-extras"></div>
+        </div>
+        <div class="card-actions">
+          <div class="action-group answer-actions"><button id="speak" class="button secondary" type="button">▷ 播放发音</button><button id="reveal" class="button secondary" type="button">显示答案</button></div>
+          <div class="action-group question-navigation"><button id="previous" class="button secondary" type="button">← 上一题</button><button id="next" class="button primary" type="button">下一题 →</button></div>
+        </div>
+      </div>
+      <div id="stats" class="stats" aria-label="练习统计">
+        <div><span>已完成</span><strong id="completed">0</strong></div><div><span>按键准确率</span><strong id="accuracy">—</strong></div><div><span>练习错词</span><strong id="mistakes">0</strong></div>
+      </div>
+      <p id="hint" class="hint"><kbd>Enter</kbd> 提交或切题 <span>·</span> <kbd>Backspace</kbd> 修改输入</p>
+      <footer id="word-toolbar" aria-label="单词练习控制栏" hidden>
+        <div id="word-stages" role="group" aria-label="练习模式">
+          <button type="button" data-mode="copy" aria-label="跟写" title="跟写"><span></span></button>
+          <button type="button" data-mode="spell" aria-label="拼写" title="拼写"><span></span></button>
+          <button type="button" data-mode="listen" aria-label="听写" title="听写"><span></span></button>
+          <button type="button" data-mode="recall" aria-label="默写" title="默写"><span></span></button>
+        </div>
+        <div class="word-toolbar-main">
+          <div class="word-toolbar-metrics">
+            <div><strong id="word-stage-position" title="当前序号 / 当前模式错词数 / 练习词数"></strong><span id="word-stage-label"></span></div>
+            <div><button id="word-timer" type="button" class="word-tool" aria-pressed="false">0:00</button><span>练习时间</span></div>
+            <div><strong id="word-session-total" title="本次不同错词数 / 本次不同完成词数"></strong><span>错词 / 完成</span></div>
+          </div>
+          <div class="word-tools">
+            <button id="word-settings-open" class="word-tool" type="button" aria-label="练习设置" title="练习设置" aria-haspopup="dialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9.5 2.3h5l.6 2.9 2 .9 2.5-1.4 2.5 4.3-2.2 1.9v2.2l2.2 1.9-2.5 4.3-2.5-1.4-2 .9-.6 2.9h-5l-.6-2.9-2-.9-2.5 1.4-2.5-4.3 2.2-1.9v-2.2L1.9 9l2.5-4.3 2.5 1.4 2-.9z"/><circle cx="12" cy="12" r="3.25"/></svg>
+            </button>
+            <button id="word-volume-open" class="word-tool" type="button" aria-label="音效设置" title="音效设置" aria-haspopup="dialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 8.5h4l6-5v17l-6-5h-4zM15.8 8a5 5 0 0 1 0 8m2.8-10.8a9 9 0 0 1 0 13.6"/></svg>
+            </button>
+            <button id="word-next-mode" class="word-tool" type="button" aria-label="下一练习模式" title="下一练习模式">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3.5 12h16m-7-7 7 7-7 7"/></svg>
+            </button>
+            <button id="word-mask" class="word-tool" type="button" aria-label="切换默写" title="切换默写" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3.5 12.5a8.8 8.8 0 0 1 17 0"/><circle cx="12" cy="14.5" r="3"/></svg>
+            </button>
+            <button id="word-translate" class="word-tool" type="button" aria-label="显示译文" title="显示译文" aria-pressed="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 6h13m-6.5-3v3m4.5 0c-.7 4.4-4.6 8.2-10.5 10m2-7c.9 2.4 2.5 4.2 5.1 5.9M12 21l4.5-10 4.5 10m-7.7-3h6.4"/></svg>
+            </button>
+            <button id="pick" class="word-tool" type="button" aria-label="词表与跳转" title="词表与跳转" aria-haspopup="dialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.5 5h11m-11 7h11m-11 7h11"/><path class="word-icon-letters" d="m3 7 2-5 2 5M3.8 5.4h2.4M3.5 9.5H5c2 0 2 2.3 0 2.3H3.5m0 0H5c2.2 0 2.2 2.7 0 2.7H3.5zm3 5.2a2 2 0 1 0 0 3.8"/></svg>
+            </button>
+          </div>
+        </div>
+      </footer>
+    </section>
+    <section id="empty" class="panel" hidden>
+      <h2 id="empty-title">已练习到末尾</h2><p id="empty-description"></p>
+      <button id="next-study-group" class="button primary" type="button" hidden>继续下一组</button>
+      <button id="restart" class="button primary" type="button">重新练习</button>
+      <a href="#home" class="button secondary">返回学习首页</a>
+    </section>
+    <section id="settings" class="panel settings" hidden>
+      <h2>练习偏好</h2>
+      <label><span>忽略大小写</span><input id="ignore-case" type="checkbox"></label>
+      <label><span>开启答题音效</span><input id="sounds" type="checkbox"></label>
+      <label><span>轻触键盘音</span><input id="typing-sound" type="checkbox"></label>
+      <label><span>答对后自动进入下一题</span><input id="auto-next" type="checkbox"></label>
+      <label><span>每次跟写遍数</span><select id="repetitions"><option value="1">1 遍</option><option value="2">2 遍</option><option value="3">3 遍</option></select></label>
+      <h2>练习数据</h2>
+      <p>导出进度、单词状态和设置，或从本版本导出的 JSON 文件恢复。</p>
+      <div class="action-group"><button id="export" class="button primary" type="button">导出备份</button><label class="button secondary file-label">导入备份<input id="import" class="sr-only" type="file" accept="application/json,.json"></label></div>
+      <p id="settings-feedback" role="status"></p>
+    </section>
+  </main>
+  <dialog id="study-plan" aria-labelledby="study-plan-title">
+    <form id="study-plan-form">
+      <div class="dialog-header">
+        <h2 id="study-plan-title">学习设置</h2>
+        <button id="study-plan-close" class="button secondary" type="button" aria-label="关闭学习设置">×</button>
+      </div>
+      <p class="plan-overview">共 <strong id="plan-total"></strong> 个单词，预计 <strong id="plan-days"></strong> 天完成</p>
+      <div class="plan-overview plan-inline">
+        <label>从第 <input id="plan-position" type="number" min="0" step="1" required> 个位置开始</label>
+        <label>每日 <input id="plan-daily" type="number" min="1" step="1" required> 个新词</label>
+        <span>最多复习 <strong id="plan-review-limit"></strong> 个词</span>
+      </div>
+      <div class="plan-row">
+        <label for="plan-review-ratio" title="计划复习上限 = 每日新词目标 × 复习比">复习比 ⓘ</label>
+        <div class="plan-stepper">
+          <button id="plan-ratio-minus" class="button secondary" type="button" aria-label="降低复习比">−</button>
+          <input id="plan-review-ratio" type="number" min="0" max="10" step="1" required>
+          <button id="plan-ratio-plus" class="button secondary" type="button" aria-label="提高复习比">+</button>
+        </div>
+      </div>
+      <div class="plan-row">
+        <label for="plan-daily-range">每日学习</label>
+        <div>
+          <input id="plan-daily-range" type="range" min="1" step="1">
+          <div class="plan-range-labels"><span>1</span><span id="plan-daily-max"></span></div>
+        </div>
+      </div>
+      <div class="plan-row">
+        <label for="plan-position-range">学习进度</label>
+        <div>
+          <input id="plan-position-range" type="range" min="0" step="1">
+          <div class="plan-range-labels"><span>0</span><span id="plan-position-max"></span></div>
+          <button id="plan-pick-position" class="button secondary" type="button" aria-haspopup="dialog">从词表选起始位置</button>
+        </div>
+      </div>
+      <div class="plan-actions">
+        <button id="study-plan-cancel" class="button secondary" type="button">取消</button>
+        <button class="button primary" type="submit">确认</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="word-settings-dialog">
+    <div class="dialog-header"><h2>练习设置</h2><form method="dialog"><button class="button secondary" aria-label="关闭练习设置">×</button></form></div>
+    <div class="word-dialog-options">
+      <label>忽略大小写 <input id="word-ignore-case" type="checkbox"></label>
+      <label>答对后自动切题 <input id="word-auto-next" type="checkbox"></label>
+      <label>每次跟写遍数 <select id="word-repetitions"><option value="1">1 遍</option><option value="2">2 遍</option><option value="3">3 遍</option></select></label>
+    </div>
+  </dialog>
+  <dialog id="word-volume-dialog">
+    <div class="dialog-header"><h2>音效设置</h2><form method="dialog"><button class="button secondary" aria-label="关闭音效设置">×</button></form></div>
+    <div class="word-dialog-options">
+      <label>答题音效 <input id="word-sounds" type="checkbox"></label>
+      <label>轻触键盘音 <input id="word-typing-sound" type="checkbox"></label>
+      <label>音量 <input id="word-volume" type="range" min="0" max="100" step="5"></label>
+      <div class="action-group">
+        <button id="word-volume-preview" class="button secondary" type="button">试听单词</button>
+        <button id="word-typing-preview" class="button secondary" type="button">试听键盘音</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="book-picker" aria-labelledby="book-picker-title">
+    <div class="dialog-header">
+      <h2 id="book-picker-title">选择词书</h2>
+      <form method="dialog"><button id="book-picker-close" class="button secondary" aria-label="关闭词书选择">×</button></form>
+    </div>
+    <div id="book-cards" class="book-cards"></div>
+    <p id="book-picker-status" role="status"></p>
+  </dialog>
+  <dialog id="library" aria-labelledby="library-title">
+    <div class="dialog-header"><div><h2 id="library-title">词表</h2><p>搜索单词或输入序号跳转。</p></div><form method="dialog"><button class="button secondary" aria-label="关闭词表">×</button></form></div>
+    <button id="library-switch-book" class="button secondary" type="button" aria-haspopup="dialog">切换词书</button>
+    <label>搜索单词 <input id="search" type="search" placeholder="例如 cancel"></label>
+    <form id="jump"><label>跳到第 <input id="jump-index" type="number" min="1" required> 词</label><button class="button primary">跳转</button></form>
+    <ul id="search-results"></ul><p id="search-status" role="status"></p>
+  </dialog>
+</body>
+</html>
