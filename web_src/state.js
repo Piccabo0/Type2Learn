@@ -1,3 +1,5 @@
+import { emptyGroupResults, stageBounds, studyStages } from './study-task.js';
+
 const storageKey = 'typewords-native-v1';
 export const modes = ['copy', 'spell', 'listen', 'recall'];
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
@@ -35,6 +37,25 @@ export function normalizeState(value = {}) {
       newCount: Math.min(indices.length, count(task.newCount)),
       cursor: Math.min(indices.length, count(task.cursor)),
     };
+    // Older saves have no stage and are migrated against their word history when opened.
+    if (Number.isInteger(task.stage) && task.stage >= 0 && task.stage <= studyStages.length) {
+      const group = dailyTasks[id];
+      group.stage = task.stage;
+      const [first, end] = stageBounds(group);
+      group.cursor = Math.max(first, Math.min(end, group.cursor));
+      group.passed = Array.isArray(task.passed) ? [...new Set(task.passed.filter(index =>
+        Number.isInteger(index) && index >= first && index < end))] : [];
+      const results = emptyGroupResults();
+      for (const key of ['elapsed', 'attempts', 'correct', 'newWords', 'reviewWords']) results[key] = count(task.results?.[key]);
+      results.correct = Math.min(results.correct, results.attempts);
+      results.newWords = Math.min(results.newWords, group.newCount);
+      results.reviewWords = Math.min(results.reviewWords, indices.length - group.newCount);
+      for (let index = 0; index < indices.length; index++) {
+        const mistakes = count(task.results?.mistakes?.[index]);
+        if (mistakes) results.mistakes[index] = mistakes;
+      }
+      group.results = results;
+    }
   }
   const history = Object.create(null);
   for (const [date, day] of Object.entries(value?.history ?? {})) {
@@ -72,6 +93,11 @@ export function normalizeState(value = {}) {
       repetitions: [1, 2, 3].includes(settings.repetitions) ? settings.repetitions : 1,
       dailyGoal: count(settings.dailyGoal) || 20,
       wordTranslation: settings.wordTranslation !== false,
+      wordAutoSpeech: settings.wordAutoSpeech !== false,
+      articleTranslation: settings.articleTranslation !== false,
+      articleAutoAudio: settings.articleAutoAudio === true,
+      speechRate: [0.75, 0.9, 1, 1.2].includes(settings.speechRate) ? settings.speechRate : 0.9,
+      speechShortcut: ['', 'KeyP', 'KeyL'].includes(settings.speechShortcut) ? settings.speechShortcut : 'KeyP',
       volume: Number.isInteger(settings.volume) ? Math.max(0, Math.min(settings.volume, 100)) : 100,
     },
   };

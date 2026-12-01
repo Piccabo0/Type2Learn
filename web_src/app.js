@@ -1,5 +1,5 @@
 import { insertionBetween, loadState, modes, normalizeState, normalizeTyping, sameCharacter, saveState } from './state.js';
-import { buildDailyTask, studyHistory } from './study-task.js';
+import { advanceStudyTask, buildDailyTask, resetStudyGroup, stageBounds, studyHistory, studyStages } from './study-task.js';
 import { initCloud, queueCloudSync } from './cloud.js';
 
 const $ = id => document.getElementById(id);
@@ -19,6 +19,9 @@ const settingsControls = {
   'word-ignore-case': 'ignoreCase', 'word-auto-next': 'autoNext', 'word-repetitions': 'repetitions',
   'word-sounds': 'sounds', 'word-volume': 'volume',
   'typing-sound': 'typingSound', 'word-typing-sound': 'typingSound',
+  'settings-word-translation': 'wordTranslation', 'settings-word-speech': 'wordAutoSpeech',
+  'settings-article-translation': 'articleTranslation', 'settings-article-audio': 'articleAutoAudio',
+  'settings-volume': 'volume', 'settings-speech-rate': 'speechRate', 'settings-speech-shortcut': 'speechShortcut',
 };
 const modeNames = { copy: '跟写', spell: '拼写', listen: '听写', recall: '默写' };
 const wordIdleTime = 180_000;
@@ -50,7 +53,8 @@ let wordSession = null;
 let dailyTask = null;
 let showGroupSummaryOnHome = false;
 let previousWordMode = 'copy';
-let recordPeriod = 'week';
+let studyRecordsRefreshAt = Infinity;
+let heatmapYear = null;
 
 function setAccess(allowed) {
   document.body.dataset.auth = allowed ? 'ready' : 'locked';
@@ -67,12 +71,6 @@ let studyTick = performance.now();
 let studyActivity = studyTick;
 let studyVisible = !document.hidden;
 let studyLastSave = studyTick;
-
-function formatStudyTime(milliseconds) {
-  const minutes = Math.floor(milliseconds / 60_000);
-  const hours = Math.floor(minutes / 60);
-  return hours ? hours + '小时' + (minutes % 60 ? minutes % 60 + '分钟' : '') : minutes + '分钟';
-}
 
 function updateStudyTime() {
   const now = performance.now();
@@ -163,7 +161,8 @@ const freePositionKey = () => 'free:' + activeBook.id;
 const positionKey = () => page === 'articles' ? 'article:' + selectedArticle().id : freePositionKey();
 const itemCount = () => page === 'articles' ? selectedArticle().paragraphs.length : dailyTask?.indices.length ?? words.length;
 const position = () => Math.min(dailyTask?.cursor ?? state.positions[positionKey()] ?? (page === 'words' ? wordOffset() : 0), itemCount());
-const submissionMode = () => page !== 'articles' && (state.mode === 'recall' || state.mode === 'listen');
+const wordMode = () => studyStages[dailyTask?.stage]?.mode ?? state.mode;
+const submissionMode = () => page !== 'articles' && (wordMode() === 'recall' || wordMode() === 'listen');
 const characters = text => Array.from(text);
 const same = (left, right) => sameCharacter(left, right, state.settings.ignoreCase);
 
@@ -188,7 +187,9 @@ function setPosition(index, focus = true) {
   markWordActivity();
   const next = Math.max(0, Math.min(itemCount(), index));
   if (dailyTask) {
-    dailyTask.cursor = index > position() ? nextPendingTaskIndex(dailyTask, next) : next;
+    const [first, end] = stageBounds(dailyTask);
+    if (index > position()) advanceStudyTask(dailyTask, next, masteredBookIndices(dailyTask));
+    else dailyTask.cursor = Math.max(first, Math.min(end - 1, next));
   } else {
     state.positions[positionKey()] = next;
   }
@@ -217,16 +218,35 @@ function renderSettings() {
     if ($(id).type === 'checkbox') $(id).checked = state.settings[key];
     else $(id).value = state.settings[key];
   }
+  $('settings-volume-value').textContent = state.settings.volume + '%';
+}
+
+function renderSettingsSection(section) {
+  const links = [...$('settings-nav').querySelectorAll('[data-settings-section]')];
+  const selected = links.find(link => link.dataset.settingsSection === section) ?? links[0];
+  for (const link of links) {
+    $('settings-' + link.dataset.settingsSection).hidden = link !== selected;
+    if (link === selected) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  renderSettings();
+  renderReviewSettings();
+}
+
+function renderReviewSettings() {
+  $('settings-review-book').textContent = activeBook.name;
+  $('settings-review-plan').textContent = '每日 ' + dailyGoal() + ' 个新词，复习上限 ' + (dailyGoal() * reviewRatio()) + ' 个词。';
 }
 
 function updateWordTimer() {
   if (!wordSession) return;
   const now = performance.now();
   const idleAt = wordSession.activity + wordIdleTime;
-  if (current && !document.hidden && !wordSession.paused) {
+  if (page === 'words' && current && !document.hidden && !wordSession.paused && !document.querySelector('dialog[open]')) {
     wordSession.elapsed += Math.max(0, Math.min(now, idleAt) - wordSession.tick);
   }
   wordSession.tick = now;
+  if (dailyTask) dailyTask.results.elapsed = Math.floor(wordSession.elapsed);
   const paused = wordSession.paused || now >= idleAt;
   const seconds = Math.floor(wordSession.elapsed / 1000);
   const timer = $('word-timer');
@@ -248,17 +268,32 @@ function renderWordToolbar() {
   if (!wordSession || page !== 'words' || !current) return;
   const index = Math.min(position(), itemCount() - 1);
   const wrong = wordSession.wrong.size;
-  const mode = state.mode;
-  const stageWrong = wordSession.wrongByMode[mode]?.size ?? 0;
-  $('word-stage-position').textContent = (index + 1) + ' / ' + (stageWrong || '—') + ' / ' + itemCount();
-  const stage = dailyTask ? (index < dailyTask.newCount ? '新词 · ' : '复习 · ') : '';
-  $('word-stage-label').textContent = stage + modeNames[mode];
+  const mode = wordMode();
+  const stageWrong = wordSession.wrongByMode[dailyTask?.stage ?? mode]?.size ?? 0;
+  const [first, end] = dailyTask ? stageBounds(dailyTask) : [0, itemCount()];
+  $('word-stage-position').textContent = (index - first + 1) + ' / ' + (stageWrong || '—') + ' / ' + (end - first);
+  $('word-stage-label').textContent = dailyTask ? studyStages[dailyTask.stage].label : modeNames[mode];
   $('word-session-total').textContent = (wrong || '—') + ' / ' + wordSession.completed.size;
   $('word-mask').setAttribute('aria-pressed', String(mode === 'recall'));
   $('word-translate').setAttribute('aria-pressed', String(state.settings.wordTranslation));
   wordSession.progress[mode] = index + Number(solved);
-  for (const button of $('word-stages').querySelectorAll('[data-mode]')) {
-    const progress = Math.min(1, (wordSession.progress[button.dataset.mode] ?? 0) / itemCount());
+  const stageBar = $('word-stages');
+  const buttons = [...stageBar.querySelectorAll('[data-mode]')];
+  stageBar.classList.toggle('study-stages', Boolean(dailyTask));
+  $('word-next-mode').disabled = $('word-mask').disabled = Boolean(dailyTask);
+  for (const [stage, button] of buttons.entries()) {
+    let progress = Math.min(1, (wordSession.progress[button.dataset.mode] ?? 0) / itemCount());
+    button.disabled = Boolean(dailyTask);
+    if (dailyTask) {
+      button.dataset.stageLabel = studyStages[stage].label;
+      button.title = studyStages[stage].label;
+      button.setAttribute('aria-label', button.title);
+      button.setAttribute('aria-pressed', String(stage === dailyTask.stage));
+      progress = stage < dailyTask.stage ? 1 : stage === dailyTask.stage ? dailyTask.passed.length / (end - first) : 0;
+    } else {
+      button.title = modeNames[button.dataset.mode];
+      button.setAttribute('aria-label', button.title);
+    }
     button.firstElementChild.style.width = (progress * 100) + '%';
   }
   updateWordTimer();
@@ -296,16 +331,27 @@ const dailyGoalMax = () => Math.min(500, words.length);
 const reviewRatio = () => state.studyPlans[activeBook.id]?.reviewRatio ?? 3;
 const wordOffset = () => Math.min(words.length, state.positions[wordPositionKey()] ?? 0);
 
-function taskFinishedWords(task) {
-  return new Set([...(state.history[task.date]?.books[activeBook.id] ?? []), ...state.mastered]);
+function masteredBookIndices(task) {
+  const mastered = new Set(state.mastered);
+  return new Set(task.indices.filter(index => mastered.has(words[index].word)));
 }
 
-function nextPendingTaskIndex(task, start = 0) {
-  const finished = taskFinishedWords(task);
-  for (let index = start; index < task.indices.length; index++) {
-    if (!finished.has(words[task.indices[index]].word)) return index;
+function migrateStudyGroup(task) {
+  const recorded = new Set(state.history[task.date]?.books[activeBook.id] ?? []);
+  const pending = index => !recorded.has(words[index].word);
+  const newIndices = task.indices.slice(0, task.newCount);
+  const reviewIndices = task.indices.slice(task.newCount);
+  const newPending = newIndices.filter(pending);
+  const reviewPending = reviewIndices.filter(pending);
+  if (!newPending.length && !reviewPending.length) {
+    const group = resetStudyGroup(task);
+    group.stage = studyStages.length;
+    group.cursor = task.indices.length;
+    group.results.newWords = newIndices.length;
+    group.results.reviewWords = reviewIndices.length;
+    return group;
   }
-  return task.indices.length;
+  return resetStudyGroup({ ...task, indices: [...newPending, ...reviewPending], newCount: newPending.length });
 }
 
 function buildWordGroup(date, extraGroup = false) {
@@ -319,14 +365,11 @@ function getDailyTask() {
   const date = dateKey(new Date());
   let task = state.dailyTasks[activeBook.id];
   if (task?.date === date && task.indices.every(index => index < words.length)) {
-    const cursor = nextPendingTaskIndex(task, task.cursor);
-    if (cursor !== task.cursor) {
-      task.cursor = cursor;
-      persist();
-    }
-    return task;
+    if (task.stage === undefined) task = migrateStudyGroup(task);
+  } else {
+    task = buildWordGroup(date);
   }
-  task = buildWordGroup(date);
+  advanceStudyTask(task, task.cursor, masteredBookIndices(task));
   state.dailyTasks[activeBook.id] = task;
   persist();
   return task;
@@ -339,7 +382,7 @@ function startNextWordGroup() {
     enterWordPractice();
     return;
   }
-  if (nextPendingTaskIndex(task) < task.indices.length) return;
+  if (task.stage !== studyStages.length) return;
   const next = buildWordGroup(task.date, true);
   if (!next.indices.length) return;
   state.dailyTasks[activeBook.id] = next;
@@ -347,13 +390,11 @@ function startNextWordGroup() {
   enterWordPractice();
 }
 
-function resumeWordGroup() {
+function replayWordGroup() {
   const task = state.dailyTasks[activeBook.id];
-  if (!task) return;
-  if (task.date === dateKey(new Date())) {
-    task.cursor = nextPendingTaskIndex(task);
-    persist();
-  }
+  if (!task?.indices.length) return;
+  state.dailyTasks[activeBook.id] = resetStudyGroup({ ...task, date: dateKey(new Date()) });
+  persist();
   enterWordPractice();
 }
 
@@ -363,11 +404,13 @@ function enterWordPractice() {
 }
 
 function isWordGroupFinished() {
-  return Boolean(dailyTask && dailyTask.cursor >= dailyTask.indices.length);
+  return dailyTask?.stage === studyStages.length;
 }
 
 function returnHomeWithGroupSummary() {
   clearTimeout(nextTimer);
+  updateWordTimer();
+  persist();
   stopAudio();
   showGroupSummaryOnHome = true;
   location.replace('#words');
@@ -377,18 +420,29 @@ function showWordGroupSummary() {
   if (page !== 'home' || !showGroupSummaryOnHome || document.querySelector('dialog[open]')) return;
   showGroupSummaryOnHome = false;
   const task = state.dailyTasks[activeBook.id];
-  if (!task || task.cursor < task.indices.length) return;
+  if (task?.stage !== studyStages.length) return;
   const dialog = $('word-group-summary');
-  const pending = nextPendingTaskIndex(task) < task.indices.length;
-  const nextCount = pending ? 0 : buildWordGroup(task.date, true).indices.length;
-  $('word-group-title').textContent = pending ? '已到本组末尾'
-    : task.indices.length ? '本组练习已完成'
-    : nextCount ? '今日目标已达成' : '当前进度后没有待练的新词';
-  $('word-group-description').textContent = pending ? '还可以继续练习本组未完成的单词。'
-    : nextCount ? '下一组还有 ' + nextCount + ' 个新词。'
-    : '当前进度后没有新的单词，可以返回学习首页。';
+  const nextCount = buildWordGroup(task.date, true).indices.length;
+  const results = task.results;
+  const seconds = Math.floor(results.elapsed / 1000);
+  $('word-group-title').textContent = task.indices.length ? '本组学习完成'
+    : nextCount ? '今日计划已完成' : '没有待练单词';
+  $('word-group-description').textContent = nextCount ? '下一组还有 ' + nextCount + ' 个新词。' : '当前学习位置之后已没有新词。';
+  $('word-group-time').textContent = Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒';
+  $('word-group-accuracy').textContent = results.attempts ? Math.round(results.correct / results.attempts * 100) + '%' : '—';
+  $('word-group-new').textContent = results.newWords;
+  $('word-group-review').textContent = results.reviewWords;
+  $('word-group-results').hidden = $('word-group-errors').hidden = !task.indices.length;
+  const mistakes = Object.entries(results.mistakes).sort(([, left], [, right]) => right - left);
+  const chips = mistakes.map(([index, count]) => {
+    const chip = document.createElement('li');
+    chip.textContent = words[task.indices[index]].word + ' · ' + count + ' 次';
+    return chip;
+  });
+  $('word-group-mistakes').replaceChildren(...chips);
+  $('word-group-no-mistakes').hidden = Boolean(chips.length);
   $('next-study-group').hidden = !nextCount;
-  $('continue-word-group').hidden = !pending;
+  $('replay-word-group').hidden = !task.indices.length;
   dialog.showModal();
 }
 
@@ -410,6 +464,22 @@ function updateWordOffset() {
   state.positions[wordPositionKey()] = offset;
 }
 
+function renderDailyGoal(practiced, newWords, goal) {
+  const progress = Math.min(newWords, goal);
+  const remaining = goal - progress;
+  const ring = $('home-goal-ring');
+  const arc = $('home-goal-arc');
+  ring.setAttribute('aria-valuemax', goal);
+  ring.setAttribute('aria-valuenow', progress);
+  ring.setAttribute('aria-valuetext', '已练习 ' + newWords + ' 个新词，目标 ' + goal + ' 个');
+  arc.setAttribute('stroke-dashoffset', 100 * (1 - progress / goal));
+  arc.toggleAttribute('hidden', progress === 0);
+  $('home-today').textContent = practiced;
+  const status = $('home-goal-status');
+  status.textContent = remaining ? '还差 ' + remaining + ' 个新词达标' : '今日新词目标已达成';
+  status.classList.toggle('is-complete', remaining === 0);
+}
+
 function renderDashboard() {
   const now = new Date();
   const todayKey = dateKey(now);
@@ -427,81 +497,117 @@ function renderDashboard() {
   $('home-progress-text').textContent = learned.size + ' / ' + words.length + ' 词';
   $('home-estimate').textContent = left ? '从当前学习位置预计还需 ' + Math.ceil(left / goal) + ' 天' : '已到词书末尾';
   $('home-plan-summary').textContent = '每日 ' + goal + ' 个新词 · 计划复习上限 ' + (goal * reviewRatio()) + ' 个词';
-  $('home-today').textContent = todayWords.length;
-  $('home-remaining').textContent = Math.max(0, goal - todayNewWords);
-  $('home-today-time').textContent = formatStudyTime(state.studyTime[todayKey] ?? 0);
-  $('home-days').textContent = new Set([...Object.keys(state.history), ...Object.keys(state.studyTime)]).size;
-  $('home-total-time').textContent = formatStudyTime(Object.values(state.studyTime).reduce((sum, duration) => sum + duration, 0));
+  renderDailyGoal(todayWords.length, todayNewWords, goal);
   const task = state.dailyTasks[activeBook.id];
-  $('start-learning').textContent = task?.date === todayKey && task.cursor > 0
-    ? (task.cursor >= task.indices.length ? '继续学习 →' : '继续本组 →')
-    : '开始学习 →';
+  $('start-learning').textContent = task?.date === todayKey && (task.stage > 0 || task.cursor > 0 || task.results?.attempts)
+    ? (task.stage === studyStages.length || (task.stage === undefined && task.cursor >= task.indices.length) ? '继续学习' : '继续本组')
+    : '开始学习';
 
   renderStudyRecords(now);
 }
 
 function renderStudyRecords(now = new Date()) {
-  const first = new Date(now.getFullYear(), now.getMonth(), 1);
-  if (recordPeriod === 'week') first.setDate(now.getDate() - (now.getDay() + 6) % 7);
-  const length = recordPeriod === 'week' ? 7 : new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  const days = Array.from({ length }, (_, offset) => {
-    const date = new Date(first);
-    date.setDate(first.getDate() + offset);
-    const key = dateKey(date);
-    const books = Object.values(state.history[key]?.books ?? {});
-    return { date, key, words: new Set(books.flat()).size };
-  });
-  const max = Math.max(1, ...days.map(day => day.words));
-  const chart = $('home-records');
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 620 135');
-  svg.setAttribute('preserveAspectRatio', 'none');
-  svg.setAttribute('aria-hidden', 'true');
-  for (const y of [25, 72, 120]) {
-    const grid = document.createElementNS(svg.namespaceURI, 'line');
-    grid.setAttribute('x1', '10');
-    grid.setAttribute('x2', '610');
-    grid.setAttribute('y1', y);
-    grid.setAttribute('y2', y);
-    grid.setAttribute('class', 'study-chart-grid');
-    svg.append(grid);
-  }
-  const points = days.map(({ words }, index) => ({
-    x: 10 + index * 600 / (length - 1),
-    y: 120 - words / max * 95,
-  }));
-  const line = document.createElementNS(svg.namespaceURI, 'polyline');
-  line.setAttribute('points', points.map(({ x, y }) => x + ',' + y).join(' '));
-  line.setAttribute('class', 'study-chart-line');
-  svg.append(line);
-  days.forEach(({ key, words }, index) => {
-    const point = document.createElementNS(svg.namespaceURI, 'circle');
-    const title = document.createElementNS(svg.namespaceURI, 'title');
-    point.setAttribute('cx', points[index].x);
-    point.setAttribute('cy', points[index].y);
-    point.setAttribute('r', recordPeriod === 'week' ? '4' : '3');
-    point.setAttribute('class', 'study-chart-point' + (key === dateKey(now) ? ' is-today' : ''));
-    title.textContent = key + '，学习 ' + words + ' 词';
-    point.append(title);
-    svg.append(point);
-  });
-  const labels = document.createElement('div');
-  labels.className = 'study-chart-dates';
-  labels.style.setProperty('--days', String(length));
-  labels.replaceChildren(...days.map(({ date, key, words }) => {
+  const currentYear = now.getFullYear();
+  const year = heatmapYear ?? currentYear;
+  const today = dateKey(now);
+  studyRecordsRefreshAt = +new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const yearSelect = $('heatmap-year');
+  const recordedYears = [...Object.keys(state.history), ...Object.keys(state.studyTime)]
+    .map(key => Number(key.slice(0, 4))).filter(value => Number.isInteger(value) && value <= currentYear);
+  const years = [...new Set([year, currentYear, currentYear - 1, currentYear - 2, currentYear - 3, currentYear - 4, ...recordedYears])]
+    .sort((a, b) => b - a);
+  yearSelect.replaceChildren(...years.map(value => new Option(String(value), String(value))));
+  yearSelect.value = String(year);
+  const first = new Date(year, 0, 1, 12);
+  const daysInYear = Math.round((Date.UTC(year + 1, 0, 1) - Date.UTC(year, 0, 1)) / 86400000);
+  const firstWeekday = first.getDay();
+  const weeks = Math.ceil((firstWeekday + daysInYear) / 7);
+  const months = $('heatmap-months');
+  months.style.setProperty('--heatmap-weeks', weeks);
+  const monthFragment = document.createDocumentFragment();
+  for (let month = 0; month < 12; month++) {
     const label = document.createElement('span');
-    const dayNumber = date.getDate();
-    label.textContent = recordPeriod === 'week' ? '日一二三四五六'[date.getDay()]
-      : dayNumber === 1 || dayNumber === length || (dayNumber % 5 === 0 && length - dayNumber >= 3) ? dayNumber : '';
-    label.title = key + '，学习 ' + words + ' 词';
-    if (key === dateKey(now)) label.className = 'is-today';
-    return label;
-  }));
-  chart.setAttribute('aria-label', (recordPeriod === 'week' ? '本周' : '本月') + '每日学习单词数：' + days.map(({ date, words }) => date.getDate() + '日 ' + words + '词').join('，'));
-  chart.replaceChildren(svg, labels);
-  for (const button of document.querySelectorAll('[data-period]')) {
-    button.setAttribute('aria-pressed', String(button.dataset.period === recordPeriod));
+    label.textContent = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][month];
+    label.style.gridColumn = String(Math.floor((firstWeekday + Math.round((Date.UTC(year, month, 1) - Date.UTC(year, 0, 1)) / 86400000)) / 7) + 1);
+    monthFragment.append(label);
   }
+  months.replaceChildren(monthFragment);
+  const grid = $('home-records');
+  $('heatmap-tooltip').hidden = true;
+  grid.style.setProperty('--heatmap-weeks', weeks);
+  const fragment = document.createDocumentFragment();
+  for (let gap = 0; gap < firstWeekday; gap++) {
+    const spacer = document.createElement('span');
+    spacer.setAttribute('aria-hidden', 'true');
+    fragment.append(spacer);
+  }
+  for (let offset = 0; offset < daysInYear; offset++) {
+    const date = new Date(first.getFullYear(), first.getMonth(), first.getDate() + offset, 12);
+    const key = dateKey(date);
+    if (year === currentYear && key > today) {
+      const spacer = document.createElement('span');
+      spacer.setAttribute('aria-hidden', 'true');
+      fragment.append(spacer);
+      continue;
+    }
+    const books = Object.values(state.history[key]?.books ?? {});
+    const count = new Set(books.flat()).size;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'heatmap-day';
+    button.dataset.level = String([1, 10, 20, 40].filter(threshold => count >= threshold).length);
+    button.setAttribute('aria-label', key + ' · 练习 ' + count + ' 词');
+    button.tabIndex = key === today || (year !== currentYear && offset === 0) ? 0 : -1;
+    if (key === today) {
+      button.setAttribute('aria-current', 'date');
+    }
+    fragment.append(button);
+  }
+  for (let gap = firstWeekday + daysInYear; gap < weeks * 7; gap++) {
+    const spacer = document.createElement('span');
+    spacer.setAttribute('aria-hidden', 'true');
+    fragment.append(spacer);
+  }
+  grid.replaceChildren(fragment);
+  const scroll = document.querySelector('.heatmap-scroll');
+  const todayCell = grid.querySelector('[aria-current="date"]');
+  scroll.scrollLeft = todayCell
+    ? Math.max(0, scroll.scrollLeft + todayCell.getBoundingClientRect().right - scroll.getBoundingClientRect().right + 16)
+    : 0;
+}
+
+function showHeatmapTooltip(day) {
+  if (!day?.matches('.heatmap-day')) return;
+  const tooltip = $('heatmap-tooltip');
+  tooltip.textContent = day.getAttribute('aria-label');
+  tooltip.hidden = false;
+  const rect = day.getBoundingClientRect();
+  const width = tooltip.offsetWidth;
+  const height = tooltip.offsetHeight;
+  tooltip.style.left = Math.max(8, Math.min(innerWidth - width - 8, rect.left + rect.width / 2 - width / 2)) + 'px';
+  tooltip.style.top = (rect.top >= height + 8 ? rect.top - height - 6 : rect.bottom + 6) + 'px';
+}
+
+function selectHeatmapDay(event) {
+  const day = event.target;
+  if (!day.matches('.heatmap-day')) return;
+  const previous = $('home-records').querySelector('.heatmap-day[tabindex="0"]');
+  if (previous) previous.tabIndex = -1;
+  day.tabIndex = 0;
+  showHeatmapTooltip(day);
+}
+
+function moveHeatmapFocus(event) {
+  const steps = { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1 };
+  if (!Object.hasOwn(steps, event.key) || !event.target.matches('.heatmap-day')) return;
+  const days = [...$('home-records').querySelectorAll('.heatmap-day')];
+  const index = days.indexOf(event.target) + steps[event.key];
+  event.preventDefault();
+  days[index]?.focus();
+}
+
+function refreshStudyRecordsForDate() {
+  if (page === 'home' && !document.hidden && Date.now() >= studyRecordsRefreshAt) renderStudyRecords();
 }
 
 function studyPlanDraft() {
@@ -540,6 +646,7 @@ function openStudyPlan() {
 
 function bindStudyPlan() {
   $('study-plan-open').addEventListener('click', openStudyPlan);
+  $('settings-plan-open').addEventListener('click', openStudyPlan);
   for (const id of ['study-plan-close', 'study-plan-cancel']) {
     $(id).addEventListener('click', () => $('study-plan').close());
   }
@@ -569,21 +676,26 @@ function bindStudyPlan() {
     state.studyPlans[activeBook.id] = { dailyGoal: daily, reviewRatio: ratio };
     state.positions[wordPositionKey()] = start;
     persist();
-    renderDashboard();
+    if (page === 'settings') renderReviewSettings();
+    else {
+      renderDashboard();
+      $('goal-feedback').textContent = '学习计划已保存。';
+    }
     $('study-plan').close();
-    $('goal-feedback').textContent = '学习计划已保存。';
   });
 }
 
 function route() {
+  updateWordTimer();
   if (updateStudyTime()) persist();
   const hash = location.hash.slice(1);
   if (hash === 'account') {
-    location.replace('#settings');
+    location.replace('#settings/sync');
     return;
   }
   page = hash === 'words-free' || hash === 'words-study' ? 'words'
     : hash === 'words' || hash === 'home' ? 'home'
+    : hash.startsWith('settings/') ? 'settings'
     : Object.hasOwn(pages, hash) ? hash : 'home';
   const task = hash === 'words-study' ? getDailyTask() : null;
   if (task !== dailyTask) wordSession = null;
@@ -600,8 +712,9 @@ function route() {
   else if (!wordSession) {
     const now = performance.now();
     wordSession = {
-      elapsed: 0, tick: now, activity: now, paused: false,
-      wrong: new Set(), wrongByMode: {}, completed: new Set(), progress: {},
+      elapsed: dailyTask?.results.elapsed ?? 0, tick: now, activity: now, paused: false,
+      wrong: new Set(Object.keys(dailyTask?.results.mistakes ?? {}).map(index => words[dailyTask.indices[index]].word)),
+      wrongByMode: {}, completed: new Set(), progress: {},
     };
   }
   document.body.dataset.page = page;
@@ -615,6 +728,7 @@ function route() {
     else link.removeAttribute('aria-current');
   }
   $('settings').hidden = page !== 'settings';
+  if (page === 'settings') renderSettingsSection(hash.split('/')[1]);
   $('dashboard').hidden = page !== 'home';
   if (page === 'home') {
     $('goal-feedback').textContent = '';
@@ -666,30 +780,31 @@ function renderQuestion(focus) {
     audioTime: item.audioTime,
   };
   for (const button of modeButtons) {
-    button.setAttribute('aria-pressed', String(button.dataset.mode === state.mode));
+    button.setAttribute('aria-pressed', String(button.dataset.mode === wordMode()));
   }
   $('source').textContent = article ? selectedArticle().title : activeBook.name;
   $('position').textContent = (index + 1) + ' / ' + total;
   $('progress').max = total;
   $('progress').value = index + 1;
   $('prompt').textContent = article ? '输入下方课文' : '';
-  $('detail').textContent = state.mode === 'listen' && !article ? '' : explanation;
+  $('detail').textContent = article && state.settings.articleTranslation ? explanation : '';
   for (const id of ['word-pronunciation', 'word-status-actions', 'word-notes']) $(id).hidden = page !== 'words';
   if (page === 'words') {
     renderWordNotes(item);
     renderWordStatus();
   }
-  $('previous').disabled = position() === 0;
-  if (!article && state.mode === 'copy' && state.settings.repetitions > 1) renderRepetitionCount();
+  $('previous').disabled = position() === (dailyTask ? stageBounds(dailyTask)[0] : 0);
+  if (!article && wordMode() === 'copy' && state.settings.repetitions > 1) renderRepetitionCount();
   renderLetters();
   renderStats();
   renderWordToolbar();
   const modalOpen = document.querySelector('dialog[open]');
   if (focus && !modalOpen) focusTyping();
-  if (page === 'words') {
+  if (page === 'words' && (state.settings.wordAutoSpeech || wordMode() === 'listen') && !(dailyTask && wordMode() === 'recall')) {
     if (modalOpen) pendingWordSpeech = true;
     else speak(current.text, true);
   }
+  if (article && state.settings.articleAutoAudio && !modalOpen) speak(current.text, true);
 }
 
 function renderWordStatus() {
@@ -786,17 +901,19 @@ function renderLetters() {
   const caret = typingSelection().start;
   const fragment = document.createDocumentFragment();
   const showInputColors = !submissionMode() || revealed || checkedWordInput || solved;
-  const showAnswer = page === 'articles' || state.mode === 'copy' || revealed || solved;
+  const mode = wordMode();
+  const showAnswer = page === 'articles' || mode === 'copy' || revealed || solved;
   if (page === 'words') {
     $('word-audio').textContent = showAnswer && current.phonetic ? '/ ' + current.phonetic + ' /' : '读音';
-    $('word-definitions').hidden = !state.settings.wordTranslation || (state.mode === 'listen' && !showAnswer);
+    const needsClue = dailyTask && mode === 'recall' && !showAnswer;
+    $('word-definitions').hidden = !needsClue && (!state.settings.wordTranslation || (mode === 'listen' && !showAnswer));
     $('word-extras').hidden = !showAnswer;
-    $('word-notes').classList.toggle('translations-hidden', !state.settings.wordTranslation);
+    $('word-notes').classList.toggle('translations-hidden', !needsClue && !state.settings.wordTranslation);
     $('detail').textContent = $('word-definitions').hidden ? '' : current.explanation;
   }
   $('accessible-answer').textContent = showAnswer
     ? current.text
-    : state.mode === 'spell' ? '字符数：' + answer.length : '';
+    : mode === 'spell' ? '字符数：' + answer.length : '';
   const length = submissionMode() && !showAnswer ? Math.max(1, typed.length) : Math.max(answer.length, typed.length);
   for (let index = 0; index < length; index++) {
     const span = document.createElement('span');
@@ -836,14 +953,19 @@ function recordMistake() {
   if (current.word && !state.mistakes.includes(current.word)) state.mistakes.push(current.word);
   if (wordSession) {
     wordSession.wrong.add(current.word);
-    (wordSession.wrongByMode[state.mode] ??= new Set()).add(current.word);
+    const stage = dailyTask?.stage ?? wordMode();
+    (wordSession.wrongByMode[stage] ??= new Set()).add(current.word);
+  }
+  if (dailyTask) {
+    const mistakes = dailyTask.results.mistakes;
+    mistakes[dailyTask.cursor] = (mistakes[dailyTask.cursor] ?? 0) + 1;
   }
   renderWordToolbar();
 }
 
 function complete() {
   playEffect('correct');
-  if (page !== 'articles' && state.mode === 'copy' && ++repetitions < state.settings.repetitions) {
+  if (page !== 'articles' && wordMode() === 'copy' && ++repetitions < state.settings.repetitions) {
     input = typing.value = '';
     checkedWordInput = false;
     renderRepetitionCount();
@@ -854,15 +976,15 @@ function complete() {
   }
   solved = typing.readOnly = true;
   wordSession?.completed.add(current.word);
-  state.stats.completed++;
-  const today = dateKey(new Date());
-  const day = state.history[today] ??= { completed: 0, books: Object.create(null) };
-  day.completed++;
-  if (current.word) {
-    const studied = day.books[activeBook.id] ??= [];
-    if (!studied.includes(current.word)) studied.push(current.word);
-    updateWordOffset();
+  if (dailyTask) {
+    const index = dailyTask.cursor;
+    if (!dailyTask.passed.includes(index)) {
+      dailyTask.passed.push(index);
+      if (dailyTask.stage === 2) dailyTask.results.newWords++;
+      if (dailyTask.stage === 3) dailyTask.results.reviewWords++;
+    }
   }
+  if (!dailyTask || dailyTask.stage >= 2) recordCompletedPractice();
   if (page === 'words') setFeedback();
   else setFeedback('拼写正确。', 'good');
   renderLetters();
@@ -871,6 +993,19 @@ function complete() {
   persist();
   if (state.settings.autoNext) {
     nextTimer = setTimeout(() => setPosition(position() + 1), 420);
+  }
+}
+
+function recordCompletedPractice() {
+  const today = dateKey(new Date());
+  const day = state.history[today] ??= { completed: 0, books: Object.create(null) };
+  if (dailyTask && day.books[activeBook.id]?.includes(current.word)) return;
+  state.stats.completed++;
+  day.completed++;
+  if (current.word) {
+    const studied = day.books[activeBook.id] ??= [];
+    if (!studied.includes(current.word)) studied.push(current.word);
+    updateWordOffset();
   }
 }
 
@@ -952,7 +1087,12 @@ function submit(advance = false) {
     const typed = characters(input);
     countInput(characters(current.text), typed, { start: 0, end: typed.length });
   }
-  if (isCorrect()) {
+  const correct = isCorrect();
+  if (dailyTask) {
+    dailyTask.results.attempts++;
+    if (correct) dailyTask.results.correct++;
+  }
+  if (correct) {
     complete();
     if (advance && solved && !state.settings.autoNext) setPosition(position() + 1);
     return;
@@ -980,10 +1120,11 @@ function speak(text = current?.text, automatic = false) {
     const [start, end] = current.audioTime;
     audio = new Audio(dataRoot + article.audioSrc.replace(/^\/?data\//, ''));
     audio.volume = state.settings.volume / 100;
+    audio.playbackRate = state.settings.speechRate;
     audio.currentTime = start;
     audioEndHandler = () => { if (audio.currentTime >= end) audio.pause(); };
     audio.addEventListener('timeupdate', audioEndHandler);
-    audio.play().catch(() => setFeedback('音频无法播放。', 'bad'));
+    audio.play().catch(() => { if (!automatic) setFeedback('音频无法播放。', 'bad'); });
   } else if ('speechSynthesis' in window) {
     if (automatic && navigator.userActivation?.hasBeenActive === false) {
       pendingWordSpeech = true;
@@ -992,7 +1133,7 @@ function speak(text = current?.text, automatic = false) {
     const question = current;
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = 'en-US';
-    utterance.rate = 0.9;
+    utterance.rate = state.settings.speechRate;
     utterance.volume = state.settings.volume / 100;
     utterance.onerror = event => {
       if (current !== question) return;
@@ -1019,6 +1160,14 @@ function hear(text) {
   if (window.matchMedia('(any-pointer: fine)').matches) focusTyping();
 }
 
+function handleSpeechShortcut(event) {
+  if (!current || event.defaultPrevented || event.isComposing || event.repeat || document.querySelector('dialog[open]')) return;
+  if (!event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.code !== state.settings.speechShortcut) return;
+  if (event.target !== typing && event.target.closest?.('input, select, textarea, [contenteditable]')) return;
+  event.preventDefault();
+  hear();
+}
+
 function openWord(index) {
   if (!Number.isInteger(index) || index < 0 || index >= words.length) return;
   if (pickingPlanStart) {
@@ -1030,8 +1179,12 @@ function openWord(index) {
   $('library').close();
   if (page === 'words' && dailyTask) {
     const taskIndex = dailyTask.indices.indexOf(index);
-    if (taskIndex >= 0 && !taskFinishedWords(dailyTask).has(words[index].word)) {
-      setPosition(taskIndex);
+    const [first, end] = stageBounds(dailyTask);
+    if (taskIndex >= first && taskIndex < end && !state.mastered.includes(words[index].word)) {
+      markWordActivity();
+      dailyTask.cursor = taskIndex;
+      persist();
+      renderQuestion(true);
       return;
     }
   }
@@ -1141,6 +1294,7 @@ function searchWords() {
 }
 
 function changeMode(mode) {
+  if (dailyTask) return;
   if (mode === state.mode) {
     focusTyping();
     return;
@@ -1231,15 +1385,29 @@ function handleUnfocusedTyping(event) {
 
 function bindEvents() {
   window.addEventListener('hashchange', route);
-  for (const button of document.querySelectorAll('[data-period]')) {
-    button.addEventListener('click', () => {
-      recordPeriod = button.dataset.period;
-      renderStudyRecords();
-    });
-  }
-  window.setInterval(updateStudyTime, 1000);
+  $('heatmap-year').addEventListener('change', event => {
+    heatmapYear = Number(event.target.value);
+    renderStudyRecords();
+  });
+  $('home-records').addEventListener('click', selectHeatmapDay);
+  $('home-records').addEventListener('focusin', selectHeatmapDay);
+  $('home-records').addEventListener('pointerover', event => showHeatmapTooltip(event.target));
+  $('home-records').addEventListener('pointerout', event => {
+    if (event.target.matches('.heatmap-day')) $('heatmap-tooltip').hidden = true;
+  });
+  $('home-records').addEventListener('focusout', () => { $('heatmap-tooltip').hidden = true; });
+  document.querySelector('.heatmap-scroll').addEventListener('scroll', () => { $('heatmap-tooltip').hidden = true; });
+  $('home-records').addEventListener('keydown', moveHeatmapFocus);
+  window.setInterval(() => {
+    updateStudyTime();
+    refreshStudyRecordsForDate();
+  }, 1000);
   window.addEventListener('pagehide', () => { updateStudyTime(); persist(); });
-  document.addEventListener('visibilitychange', () => { updateStudyTime(); persist(); });
+  document.addEventListener('visibilitychange', () => {
+    updateStudyTime();
+    persist();
+    refreshStudyRecordsForDate();
+  });
   document.addEventListener('keydown', markStudyActivity);
   document.addEventListener('pointerdown', markStudyActivity);
   bindWordToolbar();
@@ -1292,6 +1460,7 @@ function bindEvents() {
     }
   });
   window.addEventListener('keydown', handleUnfocusedTyping);
+  window.addEventListener('keydown', handleSpeechShortcut);
   window.addEventListener('keydown', retryWordSpeech);
   window.addEventListener('click', retryWordSpeech);
   for (const button of modeButtons) {
@@ -1318,7 +1487,8 @@ function bindEvents() {
   $('next').addEventListener('click', () => setPosition(position() + 1));
   $('restart').addEventListener('click', () => setPosition(0));
   $('next-study-group').addEventListener('click', startNextWordGroup);
-  $('continue-word-group').addEventListener('click', resumeWordGroup);
+  $('replay-word-group').addEventListener('click', replayWordGroup);
+  $('word-group-save').addEventListener('click', exportBackup);
   $('word-group-home').addEventListener('click', () => $('word-group-summary').close());
   $('pick').addEventListener('click', () => openLibrary());
   $('search').addEventListener('input', searchWords);
@@ -1329,17 +1499,17 @@ function bindEvents() {
   for (const [id, key] of Object.entries(settingsControls)) {
     $(id).addEventListener('change', () => {
       const control = $(id);
-      state.settings[key] = control.type === 'checkbox' ? control.checked : Number(control.value);
+      if (control.type === 'checkbox') state.settings[key] = control.checked;
+      else if (typeof state.settings[key] === 'string') state.settings[key] = control.value;
+      else state.settings[key] = Number(control.value);
       persist();
     });
   }
-  $('export').addEventListener('click', () => {
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
-    link.download = 'typewords-backup.json';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  $('settings-volume').addEventListener('input', event => {
+    $('settings-volume-value').textContent = event.target.value + '%';
   });
+  $('settings-typing-preview').addEventListener('click', () => playTypingSound(true));
+  $('export').addEventListener('click', exportBackup);
   $('import').addEventListener('change', async event => {
     const field = event.target;
     if (!field.files.length) return;
@@ -1362,6 +1532,14 @@ function bindEvents() {
       field.value = '';
     }
   });
+}
+
+function exportBackup() {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
+  link.download = 'typewords-backup.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
 async function start() {

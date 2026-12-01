@@ -30,5 +30,43 @@ export function buildDailyTask({ words, offset, dailyGoal, reviewRatio, mastered
       leftDate.localeCompare(rightDate) || wordIndices.get(left) - wordIndices.get(right));
     indices.push(...due.slice(0, reviewLimit).map(([word]) => wordIndices.get(word)));
   }
-  return { date, indices, newCount, cursor: 0 };
+  return resetStudyGroup({ date, indices, newCount });
+}
+export const studyStages = [
+  { label: '跟写', mode: 'copy' },
+  { label: '听写', mode: 'listen' },
+  { label: '默写', mode: 'recall' },
+  { label: '复习', mode: 'recall' },
+];
+
+export const emptyGroupResults = () => ({ elapsed: 0, attempts: 0, correct: 0, newWords: 0, reviewWords: 0, mistakes: {} });
+
+export function resetStudyGroup(task) {
+  return { date: task.date, indices: task.indices, newCount: task.newCount, stage: 0, cursor: 0, passed: [], results: emptyGroupResults() };
+}
+
+export function stageBounds(task, stage = task.stage) {
+  if (stage >= studyStages.length) return [task.indices.length, task.indices.length];
+  return stage === studyStages.length - 1 ? [task.newCount, task.indices.length] : [0, task.newCount];
+}
+
+export function advanceStudyTask(task, start, masteredIndices) {
+  while (task.stage < studyStages.length) {
+    const [first, end] = stageBounds(task);
+    const passed = new Set(task.passed);
+    const from = Math.min(end, Math.max(first, start));
+    // A word skipped earlier in this stage returns after the last word.
+    for (const [left, right] of [[from, end], [first, from]]) {
+      for (let index = left; index < right; index++) {
+        if (!passed.has(index) && !masteredIndices.has(task.indices[index])) {
+          task.cursor = index;
+          return;
+        }
+      }
+    }
+    task.stage++;
+    task.passed = [];
+    [start] = stageBounds(task);
+  }
+  task.cursor = task.indices.length;
 }
