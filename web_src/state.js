@@ -43,8 +43,24 @@ export function normalizeState(value = {}) {
       group.stage = task.stage;
       const [first, end] = stageBounds(group);
       group.cursor = Math.max(first, Math.min(end, group.cursor));
-      group.passed = Array.isArray(task.passed) ? [...new Set(task.passed.filter(index =>
-        Number.isInteger(index) && index >= first && index < end))] : [];
+      group.replayingStage = task.replayingStage === true && group.cursor < end;
+      group.stagePasses = studyStages.map((_, stage) => {
+        const [start, stop] = stageBounds(group, stage);
+        let passes = task.stagePasses?.[stage];
+        if (!Array.isArray(task.stagePasses)) {
+          // Older active groups could only move forward through the stages.
+          if (stage < group.stage && group.stage < studyStages.length) {
+            return Array.from({ length: stop - start }, (_, index) => start + index);
+          }
+          if (stage === group.stage) passes = task.passed;
+        }
+        return Array.isArray(passes) ? [...new Set(passes.filter(index =>
+          Number.isInteger(index) && index >= start && index < stop))] : [];
+      });
+      if (Array.isArray(task.practicedNew)) {
+        group.practicedNew = [...new Set(task.practicedNew.filter(index =>
+          Number.isInteger(index) && index >= 0 && index < group.newCount))];
+      }
       const results = emptyGroupResults();
       for (const key of ['elapsed', 'attempts', 'correct', 'newWords', 'reviewWords']) results[key] = count(task.results?.[key]);
       results.correct = Math.min(results.correct, results.attempts);

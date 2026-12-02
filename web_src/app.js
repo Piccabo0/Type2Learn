@@ -1,5 +1,5 @@
 import { insertionBetween, loadState, modes, normalizeState, normalizeTyping, sameCharacter, saveState } from './state.js';
-import { advanceStudyTask, buildDailyTask, resetStudyGroup, stageBounds, studyHistory, studyStages } from './study-task.js';
+import { advanceStudyTask, buildDailyTask, resetStudyGroup, selectStudyStage, stageBounds, studyHistory, studyStages } from './study-task.js';
 import { initCloud, queueCloudSync } from './cloud.js';
 
 const $ = id => document.getElementById(id);
@@ -277,22 +277,24 @@ function renderWordToolbar() {
   $('word-mask').setAttribute('aria-pressed', String(mode === 'recall'));
   $('word-translate').setAttribute('aria-pressed', String(state.settings.wordTranslation));
   wordSession.progress[mode] = index + Number(solved);
-  const stageBar = $('word-stages');
-  const buttons = [...stageBar.querySelectorAll('[data-mode]')];
-  stageBar.classList.toggle('study-stages', Boolean(dailyTask));
   $('word-next-mode').disabled = $('word-mask').disabled = Boolean(dailyTask);
-  for (const [stage, button] of buttons.entries()) {
+  for (const [stage, button] of modeButtons.entries()) {
     let progress = Math.min(1, (wordSession.progress[button.dataset.mode] ?? 0) / itemCount());
-    button.disabled = Boolean(dailyTask);
     if (dailyTask) {
-      button.dataset.stageLabel = studyStages[stage].label;
-      button.title = studyStages[stage].label;
-      button.setAttribute('aria-label', button.title);
+      const label = studyStages[stage].label;
+      const [start, stop] = stageBounds(dailyTask, stage);
+      const total = stop - start;
+      const unavailable = stage === studyStages.length - 1 ? '本组没有待复习词' : '本组没有新词';
+      button.dataset.stageLabel = total ? label : unavailable;
+      button.setAttribute('aria-label', total ? label : label + ' · ' + unavailable);
+      if (total) button.removeAttribute('aria-disabled');
+      else button.setAttribute('aria-disabled', 'true');
       button.setAttribute('aria-pressed', String(stage === dailyTask.stage));
-      progress = stage < dailyTask.stage ? 1 : stage === dailyTask.stage ? dailyTask.passed.length / (end - first) : 0;
+      progress = total ? dailyTask.stagePasses[stage].length / total : 0;
     } else {
-      button.title = modeNames[button.dataset.mode];
-      button.setAttribute('aria-label', button.title);
+      button.dataset.stageLabel = modeNames[button.dataset.mode];
+      button.setAttribute('aria-label', button.dataset.stageLabel);
+      button.removeAttribute('aria-disabled');
     }
     button.firstElementChild.style.width = (progress * 100) + '%';
   }
@@ -369,7 +371,15 @@ function getDailyTask() {
   } else {
     task = buildWordGroup(date);
   }
-  advanceStudyTask(task, task.cursor, masteredBookIndices(task));
+  const mastered = masteredBookIndices(task);
+  if (!task.practicedNew) {
+    // Older staged groups only saved passes for the active stage.
+    const copied = task.stage > 0 ? task.indices.slice(0, task.newCount)
+      .flatMap((index, position) => mastered.has(index) ? [] : [position]) : [];
+    const currentPasses = task.stage < studyStages.length - 1 ? task.stagePasses[task.stage] : [];
+    task.practicedNew = [...new Set([...copied, ...currentPasses])];
+  }
+  advanceStudyTask(task, task.cursor, mastered);
   state.dailyTasks[activeBook.id] = task;
   persist();
   return task;
@@ -405,6 +415,16 @@ function enterWordPractice() {
 
 function isWordGroupFinished() {
   return dailyTask?.stage === studyStages.length;
+}
+
+function finishWordGroupEarly() {
+  const practiced = dailyTask.practicedNew.map(index => words[dailyTask.indices[index]].word);
+  recordCompletedPractice(practiced);
+  dailyTask.results.newWords = Math.max(dailyTask.results.newWords, practiced.length);
+  dailyTask.stage = studyStages.length;
+  dailyTask.cursor = dailyTask.indices.length;
+  dailyTask.replayingStage = false;
+  returnHomeWithGroupSummary();
 }
 
 function returnHomeWithGroupSummary() {
@@ -700,6 +720,7 @@ function route() {
   const task = hash === 'words-study' ? getDailyTask() : null;
   if (task !== dailyTask) wordSession = null;
   dailyTask = task;
+  $('word-finish-group').hidden = !dailyTask;
   if (isWordGroupFinished()) {
     returnHomeWithGroupSummary();
     return;
@@ -978,8 +999,10 @@ function complete() {
   wordSession?.completed.add(current.word);
   if (dailyTask) {
     const index = dailyTask.cursor;
-    if (!dailyTask.passed.includes(index)) {
-      dailyTask.passed.push(index);
+    const passed = dailyTask.stagePasses[dailyTask.stage];
+    if (!passed.includes(index)) {
+      passed.push(index);
+      if (index < dailyTask.newCount && !dailyTask.practicedNew.includes(index)) dailyTask.practicedNew.push(index);
       if (dailyTask.stage === 2) dailyTask.results.newWords++;
       if (dailyTask.stage === 3) dailyTask.results.reviewWords++;
     }
@@ -991,22 +1014,29 @@ function complete() {
   renderStats();
   renderWordToolbar();
   persist();
-  if (state.settings.autoNext) {
-    nextTimer = setTimeout(() => setPosition(position() + 1), 420);
-  }
+  scheduleNextQuestion();
 }
 
-function recordCompletedPractice() {
-  const today = dateKey(new Date());
+function scheduleNextQuestion() {
+  if (state.settings.autoNext) nextTimer = setTimeout(() => setPosition(position() + 1), 420);
+}
+
+function recordCompletedPractice(practiced = [current.word]) {
+  if (!practiced.length) return;
+  const today = dailyTask?.date ?? dateKey(new Date());
   const day = state.history[today] ??= { completed: 0, books: Object.create(null) };
-  if (dailyTask && day.books[activeBook.id]?.includes(current.word)) return;
-  state.stats.completed++;
-  day.completed++;
-  if (current.word) {
-    const studied = day.books[activeBook.id] ??= [];
-    if (!studied.includes(current.word)) studied.push(current.word);
-    updateWordOffset();
+  const studied = new Set(day.books[activeBook.id] ?? []);
+  const previousSize = studied.size;
+  for (const word of practiced) {
+    if (dailyTask && studied.has(word)) continue;
+    state.stats.completed++;
+    day.completed++;
+    if (word) studied.add(word);
   }
+  if (studied.size > previousSize) {
+    day.books[activeBook.id] = [...studied];
+  }
+  if (studied.size > previousSize || (!dailyTask && current.word)) updateWordOffset();
 }
 
 function isCorrect() {
@@ -1309,6 +1339,33 @@ function changeMode(mode) {
 function bindWordToolbar() {
   window.setInterval(updateWordTimer, 1000);
   document.addEventListener('visibilitychange', updateWordTimer);
+  const finishDialog = $('word-finish-dialog');
+  let groupToFinish;
+  $('word-finish-group').addEventListener('click', () => {
+    if (!dailyTask || finishDialog.open || isWordGroupFinished() || refreshExpiredTask()) return;
+    clearTimeout(nextTimer);
+    markWordActivity();
+    groupToFinish = dailyTask;
+    finishDialog.returnValue = 'cancel';
+    finishDialog.showModal();
+  });
+  const hasActiveGroup = () => wordSession && page === 'words' && dailyTask === groupToFinish
+    && !isWordGroupFinished() && document.body.dataset.auth === 'ready';
+  finishDialog.addEventListener('submit', event => {
+    if (event.submitter?.value !== 'finish') return;
+    event.preventDefault();
+    finishDialog.close('finish');
+    if (!hasActiveGroup() || refreshExpiredTask()) return;
+    wordSession.tick = performance.now();
+    finishWordGroupEarly();
+  });
+  finishDialog.addEventListener('close', () => {
+    if (finishDialog.returnValue === 'finish' || !hasActiveGroup()) return;
+    wordSession.tick = performance.now();
+    markWordActivity();
+    if (solved) scheduleNextQuestion();
+    restoreWordTypingFocus();
+  });
   $('word-timer').addEventListener('click', () => {
     const paused = wordSession.paused || performance.now() >= wordSession.activity + wordIdleTime;
     markWordActivity();
@@ -1463,8 +1520,17 @@ function bindEvents() {
   window.addEventListener('keydown', handleSpeechShortcut);
   window.addEventListener('keydown', retryWordSpeech);
   window.addEventListener('click', retryWordSpeech);
-  for (const button of modeButtons) {
-    button.addEventListener('click', () => changeMode(button.dataset.mode));
+  for (const [stage, button] of modeButtons.entries()) {
+    button.addEventListener('click', () => {
+      if (!dailyTask) {
+        changeMode(button.dataset.mode);
+        return;
+      }
+      if (page !== 'words' || refreshExpiredTask() || !selectStudyStage(dailyTask, stage, masteredBookIndices(dailyTask))) return;
+      markWordActivity();
+      persist();
+      renderQuestion(true);
+    });
   }
   $('article').addEventListener('change', () => {
     state.article = Number($('article').value);

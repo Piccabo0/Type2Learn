@@ -151,10 +151,10 @@
       <p id="hint" class="hint"><kbd>Enter</kbd> 提交或切题 <span>·</span> <kbd>Backspace</kbd> 修改输入</p>
       <footer id="word-toolbar" aria-label="单词练习控制栏" hidden>
         <div id="word-stages" role="group" aria-label="练习模式">
-          <button type="button" data-mode="copy" aria-label="跟写" title="跟写"><span></span></button>
-          <button type="button" data-mode="spell" aria-label="拼写" title="拼写"><span></span></button>
-          <button type="button" data-mode="listen" aria-label="听写" title="听写"><span></span></button>
-          <button type="button" data-mode="recall" aria-label="默写" title="默写"><span></span></button>
+          <button type="button" data-mode="copy" aria-label="跟写"><span></span></button>
+          <button type="button" data-mode="spell" aria-label="拼写"><span></span></button>
+          <button type="button" data-mode="listen" aria-label="听写"><span></span></button>
+          <button type="button" data-mode="recall" aria-label="默写"><span></span></button>
         </div>
         <div class="word-toolbar-main">
           <div class="word-toolbar-metrics">
@@ -182,6 +182,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.5 5h11m-11 7h11m-11 7h11"/><path class="word-icon-letters" d="m3 7 2-5 2 5M3.8 5.4h2.4M3.5 9.5H5c2 0 2 2.3 0 2.3H3.5m0 0H5c2.2 0 2.2 2.7 0 2.7H3.5zm3 5.2a2 2 0 1 0 0 3.8"/></svg>
             </button>
           </div>
+          <button id="word-finish-group" class="button secondary" type="button" aria-haspopup="dialog" hidden>完成本组学习</button>
         </div>
       </footer>
     </section>
@@ -271,6 +272,16 @@
       </div>
     </section>
   </main>
+  <dialog id="word-finish-dialog" aria-labelledby="word-finish-title" aria-describedby="word-finish-description">
+    <form method="dialog">
+      <h2 id="word-finish-title">现在完成本组学习？</h2>
+      <p id="word-finish-description">确认后会跳过本组剩余阶段，进入学习总结。已正确练过的新词和已完成的复习词会计入进度。</p>
+      <div class="action-group">
+        <button class="button secondary" value="cancel" autofocus>继续练习</button>
+        <button class="button primary" value="finish">确认完成</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="word-group-summary" aria-labelledby="word-group-title" aria-describedby="word-group-description">
     <header class="word-group-header">
       <h2 id="word-group-title"></h2>
