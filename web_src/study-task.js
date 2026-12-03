@@ -30,5 +30,75 @@ export function buildDailyTask({ words, offset, dailyGoal, reviewRatio, mastered
       leftDate.localeCompare(rightDate) || wordIndices.get(left) - wordIndices.get(right));
     indices.push(...due.slice(0, reviewLimit).map(([word]) => wordIndices.get(word)));
   }
-  return { date, indices, newCount, cursor: 0 };
+  return resetStudyGroup({ date, indices, newCount });
+}
+export const studyStages = [
+  { label: '跟写', mode: 'copy' },
+  { label: '听写', mode: 'listen' },
+  { label: '默写', mode: 'recall' },
+  { label: '复习', mode: 'recall' },
+];
+
+export const emptyGroupResults = () => ({ elapsed: 0, attempts: 0, correct: 0, newWords: 0, reviewWords: 0, mistakes: {} });
+
+export function resetStudyGroup(task) {
+  return {
+    date: task.date, indices: task.indices, newCount: task.newCount,
+    stage: 0, cursor: 0, stagePasses: studyStages.map(() => []),
+    replayingStage: false, practicedNew: [], results: emptyGroupResults(),
+  };
+}
+
+export function stageBounds(task, stage = task.stage) {
+  if (stage >= studyStages.length) return [task.indices.length, task.indices.length];
+  return stage === studyStages.length - 1 ? [task.newCount, task.indices.length] : [0, task.newCount];
+}
+
+function nextStageWord(task, stage, start, masteredIndices) {
+  const [first, end] = stageBounds(task, stage);
+  const passed = new Set(task.stagePasses[stage]);
+  const from = Math.min(end, Math.max(first, start));
+  // A word skipped earlier in this stage returns after the last word.
+  for (const [left, right] of [[from, end], [first, from]]) {
+    for (let index = left; index < right; index++) {
+      if (!passed.has(index) && !masteredIndices.has(task.indices[index])) {
+        return index;
+      }
+    }
+  }
+  return -1;
+}
+
+export function selectStudyStage(task, stage, masteredIndices) {
+  const [first, end] = stageBounds(task, stage);
+  if (stage === task.stage || first === end) return false;
+  const pending = nextStageWord(task, stage, first, masteredIndices);
+  task.stage = stage;
+  task.cursor = pending === -1 ? first : pending;
+  task.replayingStage = pending === -1;
+  return true;
+}
+
+export function advanceStudyTask(task, start, masteredIndices) {
+  if (task.stage >= studyStages.length) return;
+  if (task.replayingStage) {
+    const [first, end] = stageBounds(task);
+    if (start < end) {
+      task.cursor = Math.max(first, start);
+      return;
+    }
+    task.replayingStage = false;
+  }
+  // If the learner jumped ahead, return to any earlier stages still unfinished.
+  for (let offset = 0; offset < studyStages.length; offset++) {
+    const stage = (task.stage + offset) % studyStages.length;
+    const cursor = nextStageWord(task, stage, offset === 0 ? start : stageBounds(task, stage)[0], masteredIndices);
+    if (cursor !== -1) {
+      task.stage = stage;
+      task.cursor = cursor;
+      return;
+    }
+  }
+  task.stage = studyStages.length;
+  task.cursor = task.indices.length;
 }
