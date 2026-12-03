@@ -21,13 +21,25 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
+      - uses: actions/checkout@v6
+      - uses: actions/configure-pages@v6
       - name: Build static site
         run: |
           mkdir dist
-          cp index.html dist/index.html
           cp -R web_src data dist/
+          cat > dist/index.html <<'HTML'
+          <!doctype html>
+          <html lang="zh-CN">
+          <head>
+            <meta charset="utf-8">
+            <title>Type2Learn</title>
+            <script>
+              location.replace(new URL('web_src/index.html' + location.search + location.hash, location.href));
+            </script>
+          </head>
+          <body><a href="web_src/index.html">进入 Type2Learn</a></body>
+          </html>
+          HTML
           test -f dist/web_src/index.html
           test -f dist/data/dicts/word-books.json
           node --check dist/web_src/app.js
